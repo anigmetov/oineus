@@ -367,7 +367,8 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
         if (static_cast<size_t>(num_rows) > std::numeric_limits<std::uint32_t>::max()
                 || col_end > std::numeric_limits<std::uint32_t>::max()) {
             return col_to_row_format_parallel(col_format, n_threads, col_start, col_end,
-                    num_rows, /*prefer_row_scatter=*/false);
+                    num_rows, /*prefer_row_scatter=*/false,
+                    /*allow_bucket=*/false, /*honor_env=*/false);
         }
 
         static const bool dbg_transpose = std::getenv("OINEUS_DBG_TRANSPOSE") != nullptr;
@@ -515,7 +516,8 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
     static Matrix col_to_row_format_parallel(const Matrix& col_format, int
         n_threads, size_t col_start = 0,
         size_t col_end = std::numeric_limits<size_t>::max(), Int num_rows = -1,
-        bool prefer_row_scatter = false)
+        bool prefer_row_scatter = false, bool allow_bucket = true,
+        bool honor_env = true)
     {
         if (col_format.empty()) {
             return {};
@@ -560,7 +562,9 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
         const bool fits_u32 =
                 static_cast<size_t>(num_rows) <= std::numeric_limits<std::uint32_t>::max()
                 && col_end <= std::numeric_limits<std::uint32_t>::max();
-        bool use_bucket = fits_u32 && static_cast<size_t>(num_rows) >= (size_t(1) << 20);
+        bool use_bucket = allow_bucket && fits_u32
+                          && static_cast<size_t>(num_rows)
+                                  >= (size_t(1) << 20);
         if (use_bucket) {
             // O(n_cols) density scan with early exit; negligible next to the
             // transpose itself at these sizes
@@ -570,7 +574,8 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
                 nnz += col_format[i].size();
             use_bucket = nnz < dense_nnz;
         }
-        static const char* forced_mode = std::getenv("OINEUS_TRANSPOSE_MODE");
+        const char* forced_mode
+                = honor_env ? std::getenv("OINEUS_TRANSPOSE_MODE") : nullptr;
         if (forced_mode) {
             if (std::strcmp(forced_mode, "row") == 0) {
                 prefer_row_scatter = true;
@@ -579,7 +584,7 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
                 prefer_row_scatter = false;
                 use_bucket = false;
             } else if (std::strcmp(forced_mode, "bucket") == 0) {
-                use_bucket = fits_u32;
+                use_bucket = allow_bucket && fits_u32;
             }
         }
         if (use_bucket)

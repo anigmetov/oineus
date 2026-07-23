@@ -23,9 +23,26 @@ from ._oineus import Decomposition, IndexDiagramPoint
 # IndexDiagramPoint is Real-independent (indices are ints), so the single shared class is fine.
 # reduce is the fused one-shot build+reduce free function; it is Real-templated (registered per
 # backend), so it is re-exposed below as a dtype-routing facade (like the other routed helpers).
-from ._oineus import DecompositionManipStats
-from ._oineus import ReductionParams, ReductionParamsAdvanced, ReductionTimings, UComputeTimings, KICRParams
-from ._oineus import ColumnRepr
+from ._oineus import (
+    DecompositionManipStats,
+    ManipulationStatsBase,
+    MoveSchedulesStats,
+    SiRUPStats,
+    VineyardsStats,
+    WarmStartsStats,
+)
+from ._oineus import (
+    KICRParams,
+    MoveSchedulesParams,
+    ReductionParams,
+    ReductionParamsAdvanced,
+    ReductionTimings,
+    SiRUPParams,
+    UComputeTimings,
+    VineyardsParams,
+    WarmStartsParams,
+)
+from ._oineus import ColumnRepr, MatrixTransposeStrategy, MoveScheduleStrategy
 # KerImCokReduced(+Prod), IndicesValues(+Prod) and the concrete per-cell-type TopologyOptimizer
 # classes (Prod / Cube_ND) are Real-templated (and several are per-cell-type too); they are
 # re-exposed below as cross-backend markers so isinstance works on float32 / packed / slim results
@@ -1636,7 +1653,16 @@ def get_induced_matching(included_filtration, containing_filtration, dim=-1, n_t
     return sub.get_induced_matching(
         included_filtration, containing_filtration, dim=dim, n_threads=n_threads)
 
-def remove_simplices(fil, dcmp, seeds, *, close_star=True, stats=None, n_threads=1):
+def remove_simplices(
+    fil,
+    dcmp,
+    seeds,
+    *,
+    close_star=True,
+    stats=None,
+    n_threads=1,
+    params=None,
+):
     """SiRUP: remove a coface-closed set of cells from a reduced decomposition.
 
     Updates ``dcmp`` in place to the reduced R = D V decomposition of the
@@ -1663,6 +1689,9 @@ def remove_simplices(fil, dcmp, seeds, *, close_star=True, stats=None, n_threads
         Optional DecompositionManipStats collecting column-op counts and timings.
     n_threads
         Threads for the internal row-index / closure build.
+    params
+        Optional ReductionParams. ``params.sirup`` selects the manipulation
+        working-column representation and row-index transpose strategy.
 
     Returns
     -------
@@ -1670,9 +1699,10 @@ def remove_simplices(fil, dcmp, seeds, *, close_star=True, stats=None, n_threads
     decomposition's columns, so ``dcmp.diagram(new_fil)`` gives the updated
     diagram.
     """
+    params = ReductionParams() if params is None else params
     seeds = [int(s) for s in seeds]
     cells = fil.star_closure(seeds, n_threads) if close_star else seeds
-    dcmp.remove_simplices(cells, stats, n_threads)
+    dcmp.remove_simplices(cells, stats, n_threads, params)
     return fil.without_cells(cells)
 
 def compute_diagrams_ls(data: np.ndarray, negate: bool=False, wrap: bool=False,
@@ -2309,14 +2339,25 @@ _PUBLIC_API_NAMES = [
     "Diagrams",
     "reduce",
     "DecompositionManipStats",
+    "ManipulationStatsBase",
+    "VineyardsStats",
+    "MoveSchedulesStats",
+    "WarmStartsStats",
+    "SiRUPStats",
     "ReductionParams",
     "ReductionParamsAdvanced",
+    "WarmStartsParams",
+    "MoveSchedulesParams",
+    "VineyardsParams",
+    "SiRUPParams",
     "ReductionTimings",
     "UComputeTimings",
     "KICRParams",
     "KerImCokReduced",
     "KerImCokReducedProd",
     "ColumnRepr",
+    "MatrixTransposeStrategy",
+    "MoveScheduleStrategy",
     "IndicesValues",
     "IndicesValuesProd",
     "TopologyOptimizer",

@@ -449,61 +449,78 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
             .def("reduce", &Decomposition::reduce, nb::arg("params")=oin::ReductionParams(), nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
             // -- decomposition manipulation (vineyards / moves / warm starts) --
             // Pure reorders support homology and cohomology; edit/removal
-            // operations are homology only. All updates inherit the working
-            // column representation recorded by reduce(). The optional `stats`
-            // collects per-phase times and operation counts. Permutations are
+            // operations are homology only. Method-specific ReductionParams
+            // sections can override the representation recorded by reduce().
+            // The optional `stats` collects per-phase times and operation
+            // counts. Permutations are
             // `new_to_old`: new_to_old[k] is the old matrix index at position k.
-            .def("make_dynamic", &Decomposition::make_dynamic, nb::arg("n_threads") = 1,
+            .def("make_dynamic", &Decomposition::make_dynamic,
+                    nb::arg("n_threads") = 1,
+                    nb::arg("transpose_strategy")
+                            = oin::MatrixTransposeStrategy::Auto,
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
-                    "Build the row-incidence indices (in parallel) so subsequent manipulations "
-                    "cost O(changed support); optional, built on first use otherwise. Dropped by reduce().")
+                    "Build row-incidence indices with the selected transpose strategy so "
+                    "subsequent manipulations cost O(changed support); optional, built on "
+                    "first use otherwise. Dropped by reduce().")
             .def("is_dynamic", &Decomposition::is_dynamic)
             .def("transpose", &Decomposition::transpose,
                     nb::arg("i"), nb::arg("stats").none() = nullptr,
+                    nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "Vineyards: transpose adjacent filtration positions i and i+1.")
             .def("transpose_to", &Decomposition::transpose_to,
                     nb::arg("new_to_old"), nb::arg("stats").none() = nullptr,
+                    nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "Vineyards: realize a target order as adjacent transpositions; returns the count.")
             .def("move", &Decomposition::move,
                     nb::arg("i"), nb::arg("j"), nb::arg("stats").none() = nullptr,
+                    nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "Move the cell at position i to position j.")
             .def("move_right", &Decomposition::move_right,
                     nb::arg("i"), nb::arg("j"), nb::arg("stats").none() = nullptr,
+                    nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
             .def("move_left", &Decomposition::move_left,
                     nb::arg("i"), nb::arg("j"), nb::arg("stats").none() = nullptr,
+                    nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
             .def("apply_move_schedule", &Decomposition::apply_move_schedule,
                     nb::arg("new_to_old"), nb::arg("stats").none() = nullptr,
+                    nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "Move schedule: realize a target order as a sequence of moves; returns the move count. "
-                    "Column updates use the representation selected for the preceding reduction.")
+                    "params.move_schedules selects the cost heuristic, working-column "
+                    "representation, and row-index transpose strategy.")
             .def("update_with_permutation", &Decomposition::update_with_permutation,
                     nb::arg("new_to_old"), nb::arg("stats").none() = nullptr,
+                    nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "Luo-Nelson Algorithm 3: warm-start update under a pure reorder. "
-                    "The current experimental clearing/no-triangularization settings "
-                    "raise if the permutation makes V non-triangular.")
+                    "params.warm_starts selects clearing, V triangularization, and "
+                    "the working-column representation. Incompatible combinations "
+                    "raise before mutation.")
             .def("update_with_edits", &Decomposition::update_with_edits,
                     nb::arg("new_to_old"), nb::arg("new_boundary"),
                     nb::arg("new_dim_first"), nb::arg("new_dim_last"),
                     nb::arg("stats").none() = nullptr,
+                    nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "Luo-Nelson Algorithm 4: warm-start update with cell insertion/deletion "
                     "and reorder. An unsafe non-triangular survivor reorder raises "
-                    "instead of silently enabling triangularization.")
+                    "instead of silently enabling triangularization; controls are in "
+                    "params.warm_starts.")
             .def("remove_simplices", &Decomposition::remove_simplices,
                     nb::arg("cells_to_remove"), nb::arg("stats").none() = nullptr, nb::arg("n_threads") = 1,
+                    nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "SiRUP (Giunti-Lazovskis): update the reduced R = D V decomposition in place "
                     "after removing a coface-closed set of cells (sorted_ids; a union of stars, "
                     "e.g. from Filtration.star_closure). Updates the barcode and representative "
                     "cycles minimally; survivors keep filtration order, matching "
-                    "Filtration.without_cells. Column updates use the representation selected "
-                    "for the preceding reduction. Homology only.")
+                    "Filtration.without_cells. params.sirup selects the working-column "
+                    "representation and transpose strategy. Homology only.")
             .def("is_reduced_consistent", &Decomposition::is_reduced_consistent,
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "True if R is reduced and D V == R. Without upper-triangular V, "

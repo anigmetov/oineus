@@ -9,9 +9,18 @@ representations in:
 - Luo-Nelson warm starts
 - Giunti-Lazovskis SiRUP simplex removal
 
-The selected representation is
-`ReductionParams::advanced.col_repr`: `Set`, `Heap`, `Full`, or `BitTree`.
-Matrix columns remain canonical sorted sparse vectors at rest.
+The initial reduction selects `ReductionParams::advanced.col_repr`: `Set`,
+`Heap`, `Full`, or `BitTree`. Each manipulation method can inherit that choice
+or override it independently:
+
+- `params.vineyards.col_repr`
+- `params.move_schedules.col_repr`
+- `params.warm_starts.col_repr`
+- `params.sirup.col_repr`
+
+Each override is optional; `None`/`std::nullopt` inherits the representation
+recorded by the preceding reduction. Matrix columns remain canonical sorted
+sparse vectors at rest.
 
 ## Original finding
 
@@ -29,7 +38,8 @@ setup reduction but not the update being measured.
 ## Implemented design
 
 Manipulation now constructs runtime-selected working columns from the
-decomposition's recorded `col_repr_`.
+method-specific parameter, falling back to the decomposition's recorded
+`col_repr_`.
 
 - A workspace owns reusable `R` and `V` working columns and reserves dense
   storage once.
@@ -55,6 +65,30 @@ once. They still use the selected working structure, but materialize after the
 single update because subsequent algorithm steps query the live matrices or
 row indices.
 
+## Move-schedule strategies
+
+The default move scheduler now implements Piekenbrock-Perea's cost-aware
+heuristic. A per-dimension LIS fixes a longest common subsequence, so every
+schedule has the minimum number of moves. At each step, the scheduler forms
+the closest valid move for every remaining cell and chooses the candidate
+whose result has minimum Spearman-footrule distance to the target order.
+Prefix sums make each candidate score constant-time after the current
+permutation has been scanned.
+
+The old deterministic ascending-target order remains available as
+`MoveScheduleStrategy::AscendingTarget` for the planned ablation;
+`SpearmanFootrule` is the default. The former adjacent-transposition
+implementation of an individual move also remains in the source under
+`if (false)` with an ablation comment, but is not exposed as a master-branch
+parameter.
+
+Scheduling is restricted to the changed window in each dimension block.
+Writing `w` for the total changed-window size and `d` for the number of moves,
+the scheduling work is `O(w log w + d*w + d^2)` plus the linear bookkeeping
+needed to apply the chosen position moves. The matrix-update cost is measured
+separately. `n_candidate_scores` records exactly `d(d+1)/2` evaluations for
+the cost-aware strategy.
+
 ## SiRUP batch correctness
 
 SiRUP processes removed cells in decreasing order. Its update set for row
@@ -76,10 +110,32 @@ non-upper-triangular. Batched removal of
 
 ## Statistics
 
-SiRUP now records its membership and pivot queries and its global/local scan
-work in `DecompositionManipStats`. The scan count includes validation,
-construction of the `V` row index, compaction, dimension rebuilding, and pivot
-rebuilding. Column additions and before/after fill remain recorded separately.
+`DecompositionManipStats` is split into `vineyards`, `move_schedules`,
+`warm_starts`, and `sirup` records. Each record contains the resolved column
+representation, operation counters, fill before/after, phase timings, and an
+`elapsed_total` measured directly by a `Timer` around the corresponding public
+method. `elapsed_total` is deliberately not computed as a sum. The
+`elapsed_accounted()` and `elapsed_unaccounted()` methods make phase gaps
+visible in experiment output.
+
+SiRUP records membership and pivot queries and its global/local scan work in
+`stats.sirup`. The scan count includes validation, construction of the `V` row
+index, compaction, dimension rebuilding, and pivot rebuilding. Column
+additions and before/after fill remain recorded separately.
+
+Vineyards, move schedules, and SiRUP also record the requested row-index
+transpose strategy. `MatrixTransposeStrategy` exposes the serial, parallel
+column-scatter, parallel row-scatter, and bucketed implementations; `Auto`
+retains the calibrated production router. A full row-index cache records the
+strategy that built it and is rebuilt when a later manipulation requests a
+different strategy, so an earlier cache cannot silently invalidate a
+transpose ablation. `n_row_index_builds` distinguishes a requested strategy
+from a transpose that actually ran.
+
+The pre-existing flat `DecompositionManipStats` fields remain synchronized as
+a compatibility view, including the four `nnz_*` fields. New code should use
+the method-specific records. Pickle loading accepts both the old flat state
+and the new nested state.
 
 These counters are not a replacement for wall time. Representation studies
 should time manipulation separately from initial reduction and should report
@@ -94,6 +150,11 @@ C++ tests exercise every representation for:
 - complete move schedules
 - warm reduction with both clearing modes and `MakeUpperTriangular`
 - SiRUP on the non-upper-triangular batch regression
+
+The transpose strategies are checked against the serial row-format oracle and
+through end-to-end manipulation tests. The move-schedule suite checks both the
+cost-aware Spearman-footrule strategy and the `AscendingTarget`
+cardinality-only ablation.
 
 The checks include `R = D V`, reducedness, persistence pairings against a
 from-scratch reduction, unit triangularity where required, pivot maps, and

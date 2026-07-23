@@ -16,6 +16,14 @@ ALL_REPRS = [
     oin.ColumnRepr.BitTree,
 ]
 
+ALL_TRANSPOSE_STRATEGIES = [
+    oin.MatrixTransposeStrategy.Auto,
+    oin.MatrixTransposeStrategy.Serial,
+    oin.MatrixTransposeStrategy.Parallel,
+    oin.MatrixTransposeStrategy.ParallelRow,
+    oin.MatrixTransposeStrategy.Bucket,
+]
+
 
 def pairing(r_data):
     """Index persistence pairing { (low(R[c]), c) } of a reduced R."""
@@ -76,11 +84,75 @@ def test_reorder_matches_full_recompute(method):
 
 @pytest.mark.parametrize("col_repr", ALL_REPRS)
 def test_move_schedule_uses_requested_column_representation(col_repr):
-    dcmp = grid_decomposition(side=4, seed=13, col_repr=col_repr)
+    dcmp = grid_decomposition(side=4, seed=13)
     new_to_old = within_dim_permutation(dcmp, seed=14)
-    dcmp.apply_move_schedule(new_to_old)
+    params = oin.ReductionParams()
+    params.move_schedules.col_repr = col_repr
+    stats = oin.DecompositionManipStats()
+    dcmp.apply_move_schedule(new_to_old, stats, params)
     assert dcmp.is_reduced_consistent()
     assert pairing(dcmp.r_data) == from_scratch_pairing(dcmp.d_data)
+    assert stats.move_schedules.column_repr == col_repr
+
+
+@pytest.mark.parametrize("strategy", ALL_TRANSPOSE_STRATEGIES)
+def test_vineyards_uses_requested_transpose_strategy(strategy):
+    dcmp = grid_decomposition(side=3, seed=15)
+    params = oin.ReductionParams()
+    params.n_threads = 4
+    params.vineyards.col_repr = oin.ColumnRepr.Full
+    params.vineyards.transpose_strategy = strategy
+    stats = oin.DecompositionManipStats()
+    dcmp.transpose(list(dcmp.dim_first)[1], stats, params)
+
+    s = stats.vineyards
+    assert dcmp.is_reduced_consistent()
+    assert pairing(dcmp.r_data) == from_scratch_pairing(dcmp.d_data)
+    assert s.column_repr == oin.ColumnRepr.Full
+    assert s.transpose_strategy == strategy
+    assert s.elapsed_total >= s.elapsed_accounted() - 1e-9
+    assert s.elapsed_unaccounted() >= -1e-9
+
+
+def test_vineyards_rebuilds_cached_index_for_new_transpose_strategy():
+    dcmp = grid_decomposition(side=3, seed=151)
+    dcmp.make_dynamic(4, oin.MatrixTransposeStrategy.Serial)
+    params = oin.ReductionParams()
+    params.n_threads = 4
+    params.vineyards.transpose_strategy = oin.MatrixTransposeStrategy.Bucket
+    stats = oin.DecompositionManipStats()
+    i = list(dcmp.dim_first)[1]
+
+    dcmp.transpose(i, stats, params)
+    assert stats.vineyards.n_row_index_builds == 1
+    dcmp.transpose(i, stats, params)
+    assert stats.vineyards.n_row_index_builds == 1
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        oin.MoveScheduleStrategy.AscendingTarget,
+        oin.MoveScheduleStrategy.SpearmanFootrule,
+    ],
+)
+def test_move_schedule_strategies_are_minimal_and_correct(strategy):
+    dcmp = grid_decomposition(side=3, seed=16)
+    new_to_old = within_dim_permutation(dcmp, seed=17)
+    params = oin.ReductionParams()
+    params.move_schedules.strategy = strategy
+    stats = oin.DecompositionManipStats()
+    n_moves = dcmp.apply_move_schedule(new_to_old, stats, params)
+
+    assert dcmp.is_reduced_consistent()
+    assert pairing(dcmp.r_data) == from_scratch_pairing(dcmp.d_data)
+    assert n_moves == stats.move_schedules.n_moves
+    assert stats.move_schedules.final_footrule == 0
+    if strategy == oin.MoveScheduleStrategy.SpearmanFootrule:
+        expected_scores = n_moves * (n_moves + 1) // 2
+        assert stats.move_schedules.n_candidate_scores == expected_scores
+    else:
+        assert stats.move_schedules.n_candidate_scores == 0
 
 
 def test_move_schedule_rejects_cross_dimension_permutation():
@@ -113,6 +185,26 @@ def test_update_with_permutation_rejects_incompatible_switches():
     assert [list(col) for col in dcmp.v_data] == v_before
     assert dcmp.is_dynamic()
     assert dcmp.is_reduced_consistent()
+
+
+def test_update_with_permutation_uses_warm_start_params():
+    dcmp = grid_decomposition(side=4, seed=18)
+    new_to_old = within_dim_permutation(dcmp, seed=19)
+    params = oin.ReductionParams()
+    params.warm_starts.use_clearing = True
+    params.warm_starts.ensure_v_triangular = True
+    params.warm_starts.col_repr = oin.ColumnRepr.Set
+    stats = oin.DecompositionManipStats()
+
+    dcmp.update_with_permutation(new_to_old, stats, params)
+
+    s = stats.warm_starts
+    assert dcmp.is_reduced_consistent()
+    assert pairing(dcmp.r_data) == from_scratch_pairing(dcmp.d_data)
+    assert s.column_repr == oin.ColumnRepr.Set
+    assert s.elapsed_make_upper_triangular >= 0.0
+    assert s.elapsed_total >= s.elapsed_accounted() - 1e-9
+    assert s.elapsed_unaccounted() >= -1e-9
 
 
 def test_update_with_edits_delete_and_insert():
@@ -158,19 +250,84 @@ def test_transpose_single():
 
 
 def test_stats_pickle_and_counters():
+    base = oin.ManipulationStatsBase()
+    base.elapsed_total = 1.25
+    base.column_repr = oin.ColumnRepr.Heap
+    base_back = pickle.loads(pickle.dumps(base))
+    assert base_back.elapsed_total == 1.25
+    assert base_back.column_repr == oin.ColumnRepr.Heap
+
     dcmp = grid_decomposition(seed=7)
     new_to_old = within_dim_permutation(dcmp, seed=8)
     stats = oin.DecompositionManipStats()
     dcmp.transpose_to(new_to_old, stats)
+    vineyard_stats = stats.vineyards
     assert stats.n_transpositions > 0
     assert stats.n_column_additions() == stats.n_column_additions_r + stats.n_column_additions_v
     assert stats.elapsed_transpose >= 0.0
+    assert vineyard_stats.elapsed_total >= vineyard_stats.elapsed_accounted() - 1e-9
+    assert vineyard_stats.elapsed_unaccounted() >= -1e-9
 
     blob = pickle.dumps(stats)
     s2 = pickle.loads(blob)
     assert s2.n_transpositions == stats.n_transpositions
     assert s2.n_column_additions_r == stats.n_column_additions_r
     assert s2.n_column_additions_v == stats.n_column_additions_v
+    assert s2.vineyards.n_transpositions == vineyard_stats.n_transpositions
+    assert s2.nnz_r_before == stats.nnz_r_before
+    assert s2.nnz_v_after == stats.nnz_v_after
+
+    custom = oin.DecompositionManipStats()
+    custom.elapsed_total = 12.5
+    custom.n_moves = 100
+    custom.n_column_additions_r = 200
+    custom.nnz_v_after = 17
+    custom = pickle.loads(pickle.dumps(custom))
+    assert custom.elapsed_total == 12.5
+    assert custom.n_moves == 100
+    assert custom.n_column_additions_r == 200
+    assert custom.nnz_v_after == 17
+
+    custom_dcmp = grid_decomposition(seed=71)
+    custom_order = within_dim_permutation(custom_dcmp, seed=72)
+    n_new_moves = custom_dcmp.apply_move_schedule(custom_order, custom)
+    assert custom.n_moves == 100 + n_new_moves
+    assert (
+        custom.n_column_additions_r
+        == 200 + custom.move_schedules.n_column_additions_r
+    )
+    assert custom.elapsed_total >= 12.5
+
+    legacy = oin.DecompositionManipStats.__new__(
+        oin.DecompositionManipStats
+    )
+    legacy.__setstate__(
+        (
+            1.0,
+            0.1,
+            0.2,
+            0.3,
+            0.4,
+            0.5,
+            0.6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+        )
+    )
+    assert legacy.elapsed_total == 1.0
+    assert legacy.n_moves == 8
+    assert legacy.n_column_additions() == 19
+    assert legacy.nnz_v_after == 16
+    legacy.nnz_v_after = 17
+    assert legacy.nnz_v_after == 17
 
     stats.reset()
     assert stats.n_transpositions == 0

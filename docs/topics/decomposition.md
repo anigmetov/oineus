@@ -124,6 +124,30 @@ will silently use a single thread if you set both.
   reduction. The default is the fastest choice; see
   {doc}`performance` for when (rarely) to change it.
 
+The same object contains method-specific controls for experimental
+decomposition manipulation:
+
+- `warm_starts.use_clearing`, `warm_starts.ensure_v_triangular`
+- `vineyards.col_repr`, `move_schedules.col_repr`,
+  `warm_starts.col_repr`, `sirup.col_repr`
+- `vineyards.transpose_strategy`, `move_schedules.transpose_strategy`,
+  `sirup.transpose_strategy`
+- `move_schedules.strategy`
+
+A method-specific `col_repr` defaults to `None`, which inherits
+`advanced.col_repr` from the preceding reduction. Transpose strategy `Auto`
+uses Oineus's calibrated router; explicit serial, parallel column-scatter,
+parallel row-scatter, and bucketed modes are available for experiments.
+Changing the requested strategy rebuilds an existing row-index cache; the
+method stats record this in `n_row_index_builds`.
+
+Pass an optional `DecompositionManipStats` to a manipulation method to collect
+separate `vineyards`, `move_schedules`, `warm_starts`, and `sirup` records.
+Each record's `elapsed_total` is measured directly around the public method;
+compare it with `elapsed_accounted()` to detect work not covered by a named
+phase. The former flat stats fields remain available as a synchronized
+compatibility view.
+
 ## Cohomology and the `dualize` switch
 
 `Decomposition(fil, dualize=True)` reduces the coboundary matrix (cohomology) 

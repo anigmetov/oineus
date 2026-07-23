@@ -1,4 +1,5 @@
 #include <optional>
+#include <type_traits>
 
 #include <nanobind/stl/optional.h>
 
@@ -52,10 +53,20 @@ void init_oineus_common(nb::module_& m)
             });
 
     using RPAdvanced = ReductionParams::Advanced;
+    using RPWarmStarts = ReductionParams::WarmStarts;
+    using RPMoveSchedules = ReductionParams::MoveSchedules;
+    using RPVineyards = ReductionParams::Vineyards;
+    using RPSiRUP = ReductionParams::SiRUP;
     using RPAdvancedTuple = std::tuple<int,    // chunk_size
                                        int,    // col_repr
                                        decltype (RPAdvanced::dims_to_restore_elz)
                                      >;
+    using RPWarmStartsTuple
+            = std::tuple<bool, bool, std::optional<oin::ColumnRepr>>;
+    using RPMoveSchedulesTuple
+            = std::tuple<int, std::optional<oin::ColumnRepr>, int>;
+    using RPTransposeTuple
+            = std::tuple<std::optional<oin::ColumnRepr>, int>;
 
     using RedParamsTuple = std::tuple<int,    // n_threads
                                       bool,   // use_clearing
@@ -64,8 +75,14 @@ void init_oineus_common(nb::module_& m)
                                       bool,   // sanity_check
                                       bool,   // verbose
                                       int,    // use_apparent_pairs (ApparentPairs as int)
-                                      RPAdvanced
+                                      RPAdvanced,
+                                      RPWarmStarts,
+                                      RPMoveSchedules,
+                                      RPVineyards,
+                                      RPSiRUP
                                     >;
+    using LegacyRedParamsTuple = std::tuple<
+            int, bool, bool, bool, bool, bool, int, RPAdvanced>;
 
     // Python-facing form of the tri-state ApparentPairs: None <-> Auto,
     // True <-> On, False <-> Off, so every existing bool call site keeps working
@@ -85,6 +102,30 @@ void init_oineus_common(nb::module_& m)
             .value("Heap", oin::ColumnRepr::Heap, "lazy max-heap (PHAT A-Heap)")
             .value("Full", oin::ColumnRepr::Full, "dense bitset + max-heap (PHAT A-Full)")
             .value("BitTree", oin::ColumnRepr::BitTree, "hierarchical 64-ary bitset (PHAT A-Bit-Tree, default)");
+
+    nb::enum_<oin::MatrixTransposeStrategy>(
+            m, "MatrixTransposeStrategy",
+            "Column-to-row transpose used to build manipulation row indices")
+            .value("Auto", oin::MatrixTransposeStrategy::Auto,
+                   "calibrated production router; environment override honored")
+            .value("Serial", oin::MatrixTransposeStrategy::Serial,
+                   "naive serial transpose")
+            .value("Parallel", oin::MatrixTransposeStrategy::Parallel,
+                   "parallel column-scatter transpose")
+            .value("ParallelRow", oin::MatrixTransposeStrategy::ParallelRow,
+                   "parallel row-scatter transpose")
+            .value("Bucket", oin::MatrixTransposeStrategy::Bucket,
+                   "parallel bucketed transpose");
+
+    nb::enum_<oin::MoveScheduleStrategy>(
+            m, "MoveScheduleStrategy",
+            "Ordering heuristic for a minimum-cardinality move schedule")
+            .value("AscendingTarget",
+                   oin::MoveScheduleStrategy::AscendingTarget,
+                   "deterministic cardinality-only baseline")
+            .value("SpearmanFootrule",
+                   oin::MoveScheduleStrategy::SpearmanFootrule,
+                   "paper's greedy cost-aware heuristic");
 
     using ReductionTimings = oin::ReductionTimings;
     using TimingsStateTuple = std::tuple<double, double, double, double, double, double>;
@@ -183,15 +224,158 @@ void init_oineus_common(nb::module_& m)
                     p.dims_to_restore_elz = std::get<2>(t);
                 });
 
+    nb::class_<RPWarmStarts>(m, "WarmStartsParams",
+            "Experimental controls for Luo-Nelson warm starts")
+            .def(nb::init<>())
+            .def("__init__",
+                    [](RPWarmStarts* p, bool use_clearing,
+                       bool ensure_v_triangular,
+                       std::optional<oin::ColumnRepr> col_repr) {
+                        new (p) RPWarmStarts();
+                        p->use_clearing = use_clearing;
+                        p->ensure_v_triangular = ensure_v_triangular;
+                        p->col_repr = col_repr;
+                    },
+                    nb::arg("use_clearing")
+                            = def_rp.warm_starts.use_clearing,
+                    nb::arg("ensure_v_triangular")
+                            = def_rp.warm_starts.ensure_v_triangular,
+                    nb::arg("col_repr").none() = nb::none())
+            .def_rw("use_clearing", &RPWarmStarts::use_clearing)
+            .def_rw("ensure_v_triangular",
+                    &RPWarmStarts::ensure_v_triangular)
+            .def_rw("col_repr", &RPWarmStarts::col_repr)
+            .def("__repr__", [](const RPWarmStarts& self) {
+                std::stringstream ss;
+                ss << self;
+                return ss.str();
+            })
+            .def(nb::self == nb::self)
+            .def(nb::self != nb::self)
+            .def("__getstate__",
+                    [](const RPWarmStarts& p) -> RPWarmStartsTuple {
+                        return std::make_tuple(
+                                p.use_clearing, p.ensure_v_triangular,
+                                p.col_repr);
+                    })
+            .def("__setstate__",
+                    [](RPWarmStarts& p, const RPWarmStartsTuple& t) {
+                        new (&p) RPWarmStarts();
+                        p.use_clearing = std::get<0>(t);
+                        p.ensure_v_triangular = std::get<1>(t);
+                        p.col_repr = std::get<2>(t);
+                    });
+
+    nb::class_<RPMoveSchedules>(m, "MoveSchedulesParams",
+            "Experimental controls for persistence move schedules")
+            .def(nb::init<>())
+            .def("__init__",
+                    [](RPMoveSchedules* p, oin::MoveScheduleStrategy strategy,
+                       std::optional<oin::ColumnRepr> col_repr,
+                       oin::MatrixTransposeStrategy transpose_strategy) {
+                        new (p) RPMoveSchedules();
+                        p->strategy = strategy;
+                        p->col_repr = col_repr;
+                        p->transpose_strategy = transpose_strategy;
+                    },
+                    nb::arg("strategy")
+                            = def_rp.move_schedules.strategy,
+                    nb::arg("col_repr").none() = nb::none(),
+                    nb::arg("transpose_strategy")
+                            = def_rp.move_schedules.transpose_strategy)
+            .def_rw("strategy", &RPMoveSchedules::strategy)
+            .def_rw("col_repr", &RPMoveSchedules::col_repr)
+            .def_rw("transpose_strategy",
+                    &RPMoveSchedules::transpose_strategy)
+            .def("__repr__", [](const RPMoveSchedules& self) {
+                std::stringstream ss;
+                ss << self;
+                return ss.str();
+            })
+            .def(nb::self == nb::self)
+            .def(nb::self != nb::self)
+            .def("__getstate__",
+                    [](const RPMoveSchedules& p) -> RPMoveSchedulesTuple {
+                        return std::make_tuple(
+                                static_cast<int>(p.strategy), p.col_repr,
+                                static_cast<int>(p.transpose_strategy));
+                    })
+            .def("__setstate__",
+                    [](RPMoveSchedules& p,
+                       const RPMoveSchedulesTuple& t) {
+                        new (&p) RPMoveSchedules();
+                        p.strategy = static_cast<oin::MoveScheduleStrategy>(
+                                std::get<0>(t));
+                        p.col_repr = std::get<1>(t);
+                        p.transpose_strategy
+                                = static_cast<oin::MatrixTransposeStrategy>(
+                                        std::get<2>(t));
+                    });
+
+    auto bind_transpose_params =
+            [&](auto defaults, const char* name, const char* doc) {
+                using Params = std::decay_t<decltype(defaults)>;
+                nb::class_<Params>(m, name, doc)
+                        .def(nb::init<>())
+                        .def("__init__",
+                                [](Params* p,
+                                   std::optional<oin::ColumnRepr> col_repr,
+                                   oin::MatrixTransposeStrategy
+                                           transpose_strategy) {
+                                    new (p) Params();
+                                    p->col_repr = col_repr;
+                                    p->transpose_strategy
+                                            = transpose_strategy;
+                                },
+                                nb::arg("col_repr").none() = nb::none(),
+                                nb::arg("transpose_strategy")
+                                        = defaults.transpose_strategy)
+                        .def_rw("col_repr", &Params::col_repr)
+                        .def_rw("transpose_strategy",
+                                &Params::transpose_strategy)
+                        .def("__repr__", [](const Params& self) {
+                            std::stringstream ss;
+                            ss << self;
+                            return ss.str();
+                        })
+                        .def(nb::self == nb::self)
+                        .def(nb::self != nb::self)
+                        .def("__getstate__",
+                                [](const Params& p) -> RPTransposeTuple {
+                                    return std::make_tuple(
+                                            p.col_repr,
+                                            static_cast<int>(
+                                                    p.transpose_strategy));
+                                })
+                        .def("__setstate__",
+                                [](Params& p, const RPTransposeTuple& t) {
+                                    new (&p) Params();
+                                    p.col_repr = std::get<0>(t);
+                                    p.transpose_strategy = static_cast<
+                                            oin::MatrixTransposeStrategy>(
+                                            std::get<1>(t));
+                                });
+            };
+    bind_transpose_params(
+            def_rp.vineyards,
+            "VineyardsParams",
+            "Experimental controls for vineyards updates");
+    bind_transpose_params(
+            def_rp.sirup,
+            "SiRUPParams",
+            "Experimental controls for SiRUP simplex removal");
+
     nb::class_<ReductionParams>(m, "ReductionParams",
             "Input recipe for a persistence reduction: basic knobs (n_threads, "
             "use_clearing, compute_v, compute_u, use_apparent_pairs, sanity_check, "
-            "verbose) plus rarely-tuned ones under .advanced. Pure input: timings "
+            "verbose), rarely-tuned ones under .advanced, and decomposition-"
+            "manipulation controls under .vineyards, .move_schedules, "
+            ".warm_starts, and .sirup. Pure input: timings "
             "live on the decomposition (dcmp.timings), so a recipe stays equal to "
             "itself after a run and can be shared between reductions.")
             .def(nb::init<>())
             .def("__init__",
-                [apparent_from_py](ReductionParams* p, int n_threads, int chunk_size, bool use_clearing, bool compute_v, bool compute_u, std::vector<dim_type> dims_to_restore_elz, oin::ColumnRepr col_repr, bool verbose, std::optional<bool> use_apparent_pairs) {
+                [apparent_from_py](ReductionParams* p, int n_threads, int chunk_size, bool use_clearing, bool compute_v, bool compute_u, std::vector<dim_type> dims_to_restore_elz, oin::ColumnRepr col_repr, bool verbose, std::optional<bool> use_apparent_pairs, const RPWarmStarts& warm_starts, const RPMoveSchedules& move_schedules, const RPVineyards& vineyards, const RPSiRUP& sirup) {
                     new (p) ReductionParams();
                     p->n_threads = n_threads;
                     p->advanced.chunk_size = chunk_size;
@@ -202,7 +386,11 @@ void init_oineus_common(nb::module_& m)
                     p->advanced.col_repr = col_repr;
                     p->verbose = verbose;
                     p->use_apparent_pairs = apparent_from_py(use_apparent_pairs);
-                }, nb::arg("n_threads")=def_rp.n_threads, nb::arg("chunk_size")=def_rp.advanced.chunk_size, nb::arg("use_clearing")=def_rp.use_clearing, nb::arg("compute_v")=def_rp.compute_v, nb::arg("compute_u")=def_rp.compute_u, nb::arg("dims_to_restore_elz")=def_rp.advanced.dims_to_restore_elz, nb::arg("col_repr")=def_rp.advanced.col_repr, nb::arg("verbose")=def_rp.verbose, nb::arg("use_apparent_pairs").none()=nb::none())
+                    p->warm_starts = warm_starts;
+                    p->move_schedules = move_schedules;
+                    p->vineyards = vineyards;
+                    p->sirup = sirup;
+                }, nb::arg("n_threads")=def_rp.n_threads, nb::arg("chunk_size")=def_rp.advanced.chunk_size, nb::arg("use_clearing")=def_rp.use_clearing, nb::arg("compute_v")=def_rp.compute_v, nb::arg("compute_u")=def_rp.compute_u, nb::arg("dims_to_restore_elz")=def_rp.advanced.dims_to_restore_elz, nb::arg("col_repr")=def_rp.advanced.col_repr, nb::arg("verbose")=def_rp.verbose, nb::arg("use_apparent_pairs").none()=nb::none(), nb::arg("warm_starts")=def_rp.warm_starts, nb::arg("move_schedules")=def_rp.move_schedules, nb::arg("vineyards")=def_rp.vineyards, nb::arg("sirup")=def_rp.sirup)
             .def_rw("n_threads", &ReductionParams::n_threads)
             .def_rw("use_clearing", &ReductionParams::use_clearing)
             .def_rw("compute_v", &ReductionParams::compute_v)
@@ -217,6 +405,10 @@ void init_oineus_common(nb::module_& m)
                     "supported; False = off.")
             .def_rw("sanity_check", &ReductionParams::sanity_check)
             .def_rw("advanced", &ReductionParams::advanced)
+            .def_rw("warm_starts", &ReductionParams::warm_starts)
+            .def_rw("move_schedules", &ReductionParams::move_schedules)
+            .def_rw("vineyards", &ReductionParams::vineyards)
+            .def_rw("sirup", &ReductionParams::sirup)
             // back-compat aliases for the renamed fields (read+write, no warning)
             .def_prop_rw("clearing_opt",
                     [](const ReductionParams& p) { return p.use_clearing; },
@@ -251,7 +443,9 @@ void init_oineus_common(nb::module_& m)
                       return std::make_tuple(p.n_threads,
                               p.use_clearing, p.compute_v, p.compute_u,
                               p.sanity_check, p.verbose,
-                              static_cast<int>(p.use_apparent_pairs), p.advanced);
+                              static_cast<int>(p.use_apparent_pairs), p.advanced,
+                              p.warm_starts, p.move_schedules, p.vineyards,
+                              p.sirup);
                     })
             .def("__setstate__", [](ReductionParams& p, const RedParamsTuple& t) {
                     new (&p) ReductionParams();
@@ -262,6 +456,25 @@ void init_oineus_common(nb::module_& m)
                       p.sanity_check    = std::get<4>(t);
                       p.verbose         = std::get<5>(t);
                       p.use_apparent_pairs = static_cast<oin::ApparentPairs>(std::get<6>(t));
+                      p.advanced        = std::get<7>(t);
+                      p.warm_starts     = std::get<8>(t);
+                      p.move_schedules  = std::get<9>(t);
+                      p.vineyards       = std::get<10>(t);
+                      p.sirup           = std::get<11>(t);
+                    })
+            .def("__setstate__",
+                    [](ReductionParams& p,
+                       const LegacyRedParamsTuple& t) {
+                      new (&p) ReductionParams();
+                      p.n_threads       = std::get<0>(t);
+                      p.use_clearing    = std::get<1>(t);
+                      p.compute_v       = std::get<2>(t);
+                      p.compute_u       = std::get<3>(t);
+                      p.sanity_check    = std::get<4>(t);
+                      p.verbose         = std::get<5>(t);
+                      p.use_apparent_pairs
+                              = static_cast<oin::ApparentPairs>(
+                                      std::get<6>(t));
                       p.advanced        = std::get<7>(t);
                     })
     ;

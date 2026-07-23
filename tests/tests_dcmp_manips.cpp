@@ -277,7 +277,8 @@ TEST_CASE("transpose_to random within-dimension permutation")
         REQUIRE(dc.sanity_check());
         REQUIRE(dc.d_data == permute_boundary(D0, new_to_old));
         REQUIRE(pairing(dc) == pairing(reduce_from_scratch(dc.d_data)));
-        REQUIRE(static_cast<long long>(n_transp) == stats.n_transpositions);
+        REQUIRE(static_cast<long long>(n_transp)
+                == stats.vineyards.n_transpositions);
     }
 }
 
@@ -382,8 +383,8 @@ TEST_CASE("move stress random both directions")
             if (a == b) continue;
             oineus::DecompositionManipStats stats;
             dc.move(a, b, &stats);
-            REQUIRE(stats.n_moves == 1);
-            REQUIRE(stats.n_transpositions == 0);
+            REQUIRE(stats.move_schedules.n_moves == 1);
+            REQUIRE(stats.vineyards.n_transpositions == 0);
             REQUIRE(dc.sanity_check());
             REQUIRE(ri_consistent(dc));
             REQUIRE(pivots_consistent(dc));
@@ -410,8 +411,8 @@ TEST_CASE("move exhaustive same-dimension pairs use donor algorithms")
                 oineus::DecompositionManipStats stats;
                 dc.move(i, j, &stats);
 
-                REQUIRE(stats.n_moves == 1);
-                REQUIRE(stats.n_transpositions == 0);
+                REQUIRE(stats.move_schedules.n_moves == 1);
+                REQUIRE(stats.vineyards.n_transpositions == 0);
                 REQUIRE(dc.is_reduced_consistent());
                 REQUIRE(is_unit_upper_triangular(dc.v_data));
                 REQUIRE(ri_consistent(dc));
@@ -443,15 +444,15 @@ TEST_CASE("move_right column additions are bounded by vineyards")
                 for (size_t p = i; p < j; ++p)
                     vineyard.transpose(p, &vineyard_stats);
 
-                REQUIRE(move_stats.n_transpositions == 0);
+                REQUIRE(move_stats.vineyards.n_transpositions == 0);
                 // Every donor reduction adds the same basis column to R and V;
                 // n_column_additions_v therefore counts the coupled operations
                 // used in Proposition 2 (vineyards may additionally do V-only
                 // work).
-                REQUIRE(move_stats.n_column_additions_r
-                        == move_stats.n_column_additions_v);
-                REQUIRE(move_stats.n_column_additions_v
-                        <= vineyard_stats.n_column_additions_v);
+                REQUIRE(move_stats.move_schedules.n_column_additions_r
+                        == move_stats.move_schedules.n_column_additions_v);
+                REQUIRE(move_stats.move_schedules.n_column_additions_v
+                        <= vineyard_stats.vineyards.n_column_additions_v);
                 REQUIRE(moved.d_data == vineyard.d_data);
                 REQUIRE(pairing(moved) == pairing(vineyard));
             }
@@ -488,7 +489,11 @@ TEST_CASE("apply_move_schedule random within-dimension permutation")
         REQUIRE(dc.sanity_check());
         REQUIRE(dc.d_data == permute_boundary(D0, new_to_old));
         REQUIRE(pairing(dc) == pairing(reduce_from_scratch(dc.d_data)));
-        REQUIRE(static_cast<long long>(n_moves) == stats.n_moves);
+        REQUIRE(static_cast<long long>(n_moves)
+                == stats.move_schedules.n_moves);
+        REQUIRE(stats.n_moves == stats.move_schedules.n_moves);
+        REQUIRE(stats.elapsed_total
+                == stats.move_schedules.elapsed_total);
         // schedule must be of optimal size n - sum|LIS| (Piekenbrock Alg 4/5)
         REQUIRE(n_moves == expected_min_moves(new_to_old, base.dim_first, base.dim_last));
         REQUIRE(n_moves <= n_nonidentity);
@@ -507,9 +512,14 @@ TEST_CASE("apply_move_schedule minimal on a rotation")
     // new_to_old = [1,2,3,0]: cell 0 rotates to the back -- optimal is 1 move
     std::vector<size_t> new_to_old{1, 2, 3, 0};
     oineus::DecompositionManipStats st;
+    st.n_moves = 100;
+    st.n_column_additions_r = 200;
     size_t n_moves = dc.apply_move_schedule(new_to_old, &st);
 
     REQUIRE(n_moves == 1);
+    REQUIRE(st.n_moves == 101);
+    REQUIRE(st.n_column_additions_r
+            == 200 + st.move_schedules.n_column_additions_r);
     REQUIRE(dc.d_data == permute_boundary(D, new_to_old));
 }
 
@@ -539,7 +549,10 @@ TEST_CASE("apply_move_schedule exhaustive edge-block permutations")
         REQUIRE(n_moves
                 == expected_min_moves(new_to_old, base.dim_first,
                                       base.dim_last));
-        REQUIRE(stats.n_transpositions == 0);
+        REQUIRE(stats.move_schedules.n_candidate_scores
+                == static_cast<long long>(n_moves * (n_moves + 1) / 2));
+        REQUIRE(stats.move_schedules.final_footrule == 0);
+        REQUIRE(stats.vineyards.n_transpositions == 0);
         REQUIRE(dc.is_reduced_consistent());
         REQUIRE(is_unit_upper_triangular(dc.v_data));
         if (n_moves > 0)
@@ -657,7 +670,7 @@ TEST_CASE("Algorithm 3 no-triangularization ablation preserves D V equals R")
         Decomp dc = reduce_from_scratch(D0);
         oineus::DecompositionManipStats stats;
         dc.update_with_permutation_impl_(
-                new_to_old, false, false, &stats);
+                new_to_old, false, false, &stats.warm_starts);
 
         REQUIRE(dc.is_reduced_consistent());
         saw_nontriangular_v = saw_nontriangular_v
@@ -684,7 +697,7 @@ TEST_CASE("update_with_permutation identity is a no-op reduction")
     REQUIRE(dc.is_reduced_consistent());
     REQUIRE(is_unit_upper_triangular(dc.v_data));
     REQUIRE(dc.d_data == D0);
-    REQUIRE(stats.n_column_additions_r == 0);
+    REQUIRE(stats.warm_starts.n_column_additions_r == 0);
     REQUIRE(pairing(dc) == pairing(base));
 }
 

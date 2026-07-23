@@ -269,8 +269,8 @@ TEST_CASE("remove_simplices: batched non-triangular V removal")
         REQUIRE(is_matrix_reduced(dc.r_data));
         REQUIRE(pairing(dc.r_data) == expected);
         REQUIRE(dc.is_reduced_consistent());
-        REQUIRE(stats.n_queries > 0);
-        REQUIRE(stats.n_columns_scanned > 0);
+        REQUIRE(stats.sirup.n_queries > 0);
+        REQUIRE(stats.sirup.n_columns_scanned > 0);
     }
 }
 

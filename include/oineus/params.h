@@ -4,6 +4,7 @@
 #include <map>
 #include <fstream>
 #include <iostream>
+#include <optional>
 
 #include "common_defs.h"
 
@@ -35,6 +36,59 @@ namespace oineus {
         return out;
     }
 
+    // Column-to-row sparse-matrix transpose used to build row-incidence
+    // indices. Auto retains the calibrated production router. The explicit
+    // strategies are useful for controlled experiments.
+    enum class MatrixTransposeStrategy {
+        Auto = 0,
+        Serial = 1,
+        Parallel = 2,
+        ParallelRow = 3,
+        Bucket = 4
+    };
+
+    inline const char* to_string(MatrixTransposeStrategy strategy)
+    {
+        switch (strategy) {
+            case MatrixTransposeStrategy::Auto: return "Auto";
+            case MatrixTransposeStrategy::Serial: return "Serial";
+            case MatrixTransposeStrategy::Parallel: return "Parallel";
+            case MatrixTransposeStrategy::ParallelRow: return "ParallelRow";
+            case MatrixTransposeStrategy::Bucket: return "Bucket";
+        }
+        return "Unknown";
+    }
+
+    inline std::ostream& operator<<(std::ostream& out,
+                                   MatrixTransposeStrategy strategy)
+    {
+        out << to_string(strategy);
+        return out;
+    }
+
+    enum class MoveScheduleStrategy {
+        AscendingTarget = 0,
+        SpearmanFootrule = 1
+    };
+
+    inline const char* to_string(MoveScheduleStrategy strategy)
+    {
+        switch (strategy) {
+            case MoveScheduleStrategy::AscendingTarget:
+                return "AscendingTarget";
+            case MoveScheduleStrategy::SpearmanFootrule:
+                return "SpearmanFootrule";
+        }
+        return "Unknown";
+    }
+
+    inline std::ostream& operator<<(std::ostream& out,
+                                   MoveScheduleStrategy strategy)
+    {
+        out << to_string(strategy);
+        return out;
+    }
+
     // Tri-state request for the apparent-pairs optimization
     // (ReductionParams::use_apparent_pairs); resolution documented there
     enum class ApparentPairs : char {
@@ -60,6 +114,36 @@ namespace oineus {
     }
 
     struct ReductionParams {
+
+        struct WarmStarts {
+            bool use_clearing{true};
+            bool ensure_v_triangular{false};
+            // nullopt inherits advanced.col_repr from the preceding reduction
+            std::optional<ColumnRepr> col_repr;
+        };
+
+        struct MoveSchedules {
+            MoveScheduleStrategy strategy{
+                    MoveScheduleStrategy::SpearmanFootrule};
+            // nullopt inherits advanced.col_repr from the preceding reduction
+            std::optional<ColumnRepr> col_repr;
+            MatrixTransposeStrategy transpose_strategy{
+                    MatrixTransposeStrategy::Auto};
+        };
+
+        struct Vineyards {
+            // nullopt inherits advanced.col_repr from the preceding reduction
+            std::optional<ColumnRepr> col_repr;
+            MatrixTransposeStrategy transpose_strategy{
+                    MatrixTransposeStrategy::Auto};
+        };
+
+        struct SiRUP {
+            // nullopt inherits advanced.col_repr from the preceding reduction
+            std::optional<ColumnRepr> col_repr;
+            MatrixTransposeStrategy transpose_strategy{
+                    MatrixTransposeStrategy::Auto};
+        };
 
         // Rarely-tuned knobs, grouped so the top level stays small
         struct Advanced {
@@ -87,6 +171,10 @@ namespace oineus {
         bool sanity_check{false};
         bool verbose{false};
         Advanced advanced;
+        WarmStarts warm_starts;
+        MoveSchedules move_schedules;
+        Vineyards vineyards;
+        SiRUP sirup;
     };
 
     // back-compat alias for the historical C++ name
@@ -115,6 +203,111 @@ namespace oineus {
         return !(a == b);
     }
 
+    inline std::ostream& operator<<(std::ostream& out,
+                                   const ReductionParams::WarmStarts& p)
+    {
+        out << "WarmStartsParams(use_clearing = " << p.use_clearing;
+        out << ", ensure_v_triangular = " << p.ensure_v_triangular;
+        out << ", col_repr = ";
+        if (p.col_repr)
+            out << *p.col_repr;
+        else
+            out << "inherit";
+        out << ")";
+        return out;
+    }
+
+    inline bool operator==(const ReductionParams::WarmStarts& a,
+                           const ReductionParams::WarmStarts& b)
+    {
+        return a.use_clearing == b.use_clearing
+            && a.ensure_v_triangular == b.ensure_v_triangular
+            && a.col_repr == b.col_repr;
+    }
+
+    inline bool operator!=(const ReductionParams::WarmStarts& a,
+                           const ReductionParams::WarmStarts& b)
+    {
+        return !(a == b);
+    }
+
+    inline std::ostream& operator<<(std::ostream& out,
+                                   const ReductionParams::MoveSchedules& p)
+    {
+        out << "MoveSchedulesParams(strategy = " << p.strategy;
+        out << ", col_repr = ";
+        if (p.col_repr)
+            out << *p.col_repr;
+        else
+            out << "inherit";
+        out << ", transpose_strategy = " << p.transpose_strategy << ")";
+        return out;
+    }
+
+    inline bool operator==(const ReductionParams::MoveSchedules& a,
+                           const ReductionParams::MoveSchedules& b)
+    {
+        return a.strategy == b.strategy
+            && a.col_repr == b.col_repr
+            && a.transpose_strategy == b.transpose_strategy;
+    }
+
+    inline bool operator!=(const ReductionParams::MoveSchedules& a,
+                           const ReductionParams::MoveSchedules& b)
+    {
+        return !(a == b);
+    }
+
+    inline std::ostream& operator<<(std::ostream& out,
+                                   const ReductionParams::Vineyards& p)
+    {
+        out << "VineyardsParams(col_repr = ";
+        if (p.col_repr)
+            out << *p.col_repr;
+        else
+            out << "inherit";
+        out << ", transpose_strategy = " << p.transpose_strategy << ")";
+        return out;
+    }
+
+    inline bool operator==(const ReductionParams::Vineyards& a,
+                           const ReductionParams::Vineyards& b)
+    {
+        return a.col_repr == b.col_repr
+            && a.transpose_strategy == b.transpose_strategy;
+    }
+
+    inline bool operator!=(const ReductionParams::Vineyards& a,
+                           const ReductionParams::Vineyards& b)
+    {
+        return !(a == b);
+    }
+
+    inline std::ostream& operator<<(std::ostream& out,
+                                   const ReductionParams::SiRUP& p)
+    {
+        out << "SiRUPParams(col_repr = ";
+        if (p.col_repr)
+            out << *p.col_repr;
+        else
+            out << "inherit";
+        out << ", transpose_strategy = " << p.transpose_strategy << ")";
+        return out;
+    }
+
+    inline bool operator==(const ReductionParams::SiRUP& a,
+                           const ReductionParams::SiRUP& b)
+    {
+        return a.col_repr == b.col_repr
+            && a.transpose_strategy == b.transpose_strategy;
+    }
+
+    inline bool operator!=(const ReductionParams::SiRUP& a,
+                           const ReductionParams::SiRUP& b)
+    {
+        return !(a == b);
+    }
+
     inline std::ostream& operator<<(std::ostream& out, const ReductionParams& p)
     {
         out << "ReductionParams(n_threads = " << p.n_threads;
@@ -125,6 +318,10 @@ namespace oineus {
         out << ", sanity_check = " << p.sanity_check;
         out << ", verbose = " << p.verbose;
         out << ", advanced = " << p.advanced;
+        out << ", warm_starts = " << p.warm_starts;
+        out << ", move_schedules = " << p.move_schedules;
+        out << ", vineyards = " << p.vineyards;
+        out << ", sirup = " << p.sirup;
         out << ")";
         return out;
     }
@@ -138,7 +335,11 @@ namespace oineus {
             && a.use_apparent_pairs == b.use_apparent_pairs
             && a.sanity_check == b.sanity_check
             && a.verbose == b.verbose
-            && a.advanced == b.advanced;
+            && a.advanced == b.advanced
+            && a.warm_starts == b.warm_starts
+            && a.move_schedules == b.move_schedules
+            && a.vineyards == b.vineyards
+            && a.sirup == b.sirup;
     }
 
     inline bool operator!=(const ReductionParams& a, const ReductionParams& b)

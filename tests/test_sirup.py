@@ -18,6 +18,14 @@ ALL_REPRS = [
     oin.ColumnRepr.BitTree,
 ]
 
+ALL_TRANSPOSE_STRATEGIES = [
+    oin.MatrixTransposeStrategy.Auto,
+    oin.MatrixTransposeStrategy.Serial,
+    oin.MatrixTransposeStrategy.Parallel,
+    oin.MatrixTransposeStrategy.ParallelRow,
+    oin.MatrixTransposeStrategy.Bucket,
+]
+
 
 def reduce_params(clearing, col_repr=oin.ColumnRepr.BitTree):
     p = oin.ReductionParams()
@@ -103,6 +111,58 @@ def check_removal(
 def test_requested_column_representation(col_repr):
     fil = freudenthal_fil(side=5, seed=91)
     check_removal(fil, [0, len(fil) // 2], False, col_repr)
+
+
+@pytest.mark.parametrize("strategy", ALL_TRANSPOSE_STRATEGIES)
+def test_sirup_manipulation_params_and_transpose_strategies(strategy):
+    fil = freudenthal_fil(side=4, seed=92)
+    seeds = [0, len(fil) // 2]
+    dcmp = reduced(fil, False)
+    params = oin.ReductionParams()
+    params.sirup.col_repr = oin.ColumnRepr.Heap
+    params.sirup.transpose_strategy = strategy
+    stats = oin.DecompositionManipStats()
+
+    new_fil = oin.remove_simplices(
+        fil,
+        dcmp,
+        seeds,
+        stats=stats,
+        n_threads=4,
+        params=params,
+    )
+    reference = reduced(new_fil, False)
+
+    assert diagram_dict(dcmp.diagram(new_fil, include_inf_points=True)) == diagram_dict(
+        reference.diagram(new_fil, include_inf_points=True)
+    )
+    s = stats.sirup
+    assert s.column_repr == oin.ColumnRepr.Heap
+    assert s.transpose_strategy == strategy
+    assert s.n_removed > 0
+    assert s.elapsed_total >= s.elapsed_accounted() - 1e-9
+    assert s.elapsed_unaccounted() >= -1e-9
+
+
+def test_empty_removal_preserves_dynamic_cache():
+    fil = freudenthal_fil(side=4, seed=93)
+    dcmp = reduced(fil, False)
+    dcmp.make_dynamic(4, oin.MatrixTransposeStrategy.Serial)
+    r_before = [list(col) for col in dcmp.r_data]
+    v_before = [list(col) for col in dcmp.v_data]
+    stats = oin.DecompositionManipStats()
+    params = oin.ReductionParams()
+    params.sirup.transpose_strategy = oin.MatrixTransposeStrategy.Bucket
+
+    dcmp.remove_simplices([], stats, 4, params)
+
+    assert dcmp.is_dynamic()
+    assert [list(col) for col in dcmp.r_data] == r_before
+    assert [list(col) for col in dcmp.v_data] == v_before
+    assert stats.sirup.n_removed == 0
+    assert stats.sirup.n_row_index_builds == 0
+    assert stats.sirup.n_columns_scanned == 0
+    assert stats.sirup.elapsed_total >= 0.0
 
 
 @pytest.mark.parametrize("kind", ["freudenthal", "vr", "cube"])

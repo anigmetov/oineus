@@ -86,11 +86,16 @@ void check_against_reference(const Matrix<Int>& cols, size_t col_start = 0,
 
     const Matrix<Int> expected = col_to_row_reference<Int>(cols, col_start, col_end, num_rows);
     REQUIRE(rows_are_sorted(expected));
+    REQUIRE(MatrixTraits::col_to_row_format(
+                    cols, col_start, col_end, num_rows)
+            == expected);
 
     for (int threads : {1, 2, 4, 8}) {
         for (bool prefer_row_scatter : {false, true}) {
             const Matrix<Int> got = MatrixTraits::col_to_row_format_parallel(
-                    cols, threads, col_start, col_end, num_rows, prefer_row_scatter);
+                    cols, threads, col_start, col_end, num_rows,
+                    prefer_row_scatter, /*allow_bucket=*/false,
+                    /*honor_env=*/false);
             REQUIRE(got == expected);
         }
         const Matrix<Int> got_bucket = MatrixTraits::col_to_row_format_bucket(

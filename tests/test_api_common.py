@@ -48,8 +48,83 @@ def test_reduction_params_ctor_defaults_agree():
     assert kwargs_default.compute_v == default.compute_v
     assert kwargs_default.compute_u == default.compute_u
     assert kwargs_default.advanced.col_repr == default.advanced.col_repr
+    assert kwargs_default.warm_starts == default.warm_starts
+    assert kwargs_default.move_schedules == default.move_schedules
+    assert kwargs_default.vineyards == default.vineyards
+    assert kwargs_default.sirup == default.sirup
     assert kwargs_default.verbose == default.verbose
     assert kwargs_default == default
+
+
+def test_reduction_params_manipulation_sections():
+    params = oin.ReductionParams()
+    params.warm_starts.use_clearing = False
+    params.warm_starts.ensure_v_triangular = True
+    params.warm_starts.col_repr = oin.ColumnRepr.Heap
+    params.move_schedules.strategy = oin.MoveScheduleStrategy.AscendingTarget
+    params.move_schedules.col_repr = oin.ColumnRepr.Set
+    params.move_schedules.transpose_strategy = (
+        oin.MatrixTransposeStrategy.ParallelRow
+    )
+    params.vineyards.col_repr = oin.ColumnRepr.Full
+    params.vineyards.transpose_strategy = oin.MatrixTransposeStrategy.Serial
+    params.sirup.col_repr = oin.ColumnRepr.BitTree
+    params.sirup.transpose_strategy = oin.MatrixTransposeStrategy.Bucket
+
+    back = pickle.loads(pickle.dumps(params))
+    assert back == params
+    assert back.warm_starts.ensure_v_triangular
+    assert (
+        back.move_schedules.strategy
+        == oin.MoveScheduleStrategy.AscendingTarget
+    )
+    assert (
+        back.move_schedules.transpose_strategy
+        == oin.MatrixTransposeStrategy.ParallelRow
+    )
+    assert (
+        back.vineyards.transpose_strategy
+        == oin.MatrixTransposeStrategy.Serial
+    )
+    assert back.sirup.transpose_strategy == oin.MatrixTransposeStrategy.Bucket
+
+    for section in (
+        params.warm_starts,
+        params.move_schedules,
+        params.vineyards,
+        params.sirup,
+    ):
+        assert pickle.loads(pickle.dumps(section)) == section
+        assert "Params(" in repr(section)
+
+    inherited = oin.ReductionParams()
+    assert inherited.warm_starts.col_repr is None
+    assert inherited.move_schedules.col_repr is None
+    assert inherited.vineyards.col_repr is None
+    assert inherited.sirup.col_repr is None
+
+
+def test_reduction_params_loads_legacy_pickle_state():
+    params = oin.ReductionParams.__new__(oin.ReductionParams)
+    legacy_advanced = oin.ReductionParamsAdvanced(
+        chunk_size=32,
+        col_repr=oin.ColumnRepr.Heap,
+        dims_to_restore_elz=[0, 1],
+    )
+    params.__setstate__(
+        (4, False, True, False, True, True, 2, legacy_advanced)
+    )
+
+    assert params.n_threads == 4
+    assert not params.use_clearing
+    assert params.compute_v
+    assert params.sanity_check
+    assert params.verbose
+    assert params.advanced == legacy_advanced
+    assert params.warm_starts == oin.WarmStartsParams()
+    assert params.move_schedules == oin.MoveSchedulesParams()
+    assert params.vineyards == oin.VineyardsParams()
+    assert params.sirup == oin.SiRUPParams()
 
 
 def test_reduction_params_advanced():
