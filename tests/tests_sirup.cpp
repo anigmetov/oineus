@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <iterator>
 #include <numeric>
 #include <random>
 #include <set>
@@ -84,13 +85,15 @@ static MatrixData reduce_pairing_only(const MatrixData& D)
     return dc.r_data;
 }
 
-static Decomp reduced(const MatrixData& D, bool clearing)
+static Decomp reduced(const MatrixData& D, bool clearing,
+                      oineus::ColumnRepr repr = oineus::ColumnRepr::BitTree)
 {
     Decomp dc(D);
     oineus::ReductionParams p;
     p.compute_v = true;
     p.use_clearing = clearing;
     p.n_threads = 1;
+    p.advanced.col_repr = repr;
     dc.reduce(p);
     return dc;
 }
@@ -98,10 +101,9 @@ static Decomp reduced(const MatrixData& D, bool clearing)
 static bool is_matrix_reduced(const MatrixData& R)
 {
     std::set<Int> lows;
-    for(const auto& col : R)
+    for (const auto& col: R)
         if (not col.empty())
-            if (not lows.insert(col.back()).second)
-                return false;
+            if (not lows.insert(col.back()).second) return false;
     return true;
 }
 
@@ -125,19 +127,21 @@ static Fil grid_filtration(size_t side, unsigned seed)
     std::mt19937 gen(seed);
     std::uniform_real_distribution<double> dist(0.0, 1.0);
     std::vector<double> data(side * side);
-    for(auto& x : data) x = dist(gen);
+    for (auto& x: data) x = dist(gen);
     GridPoint dims{static_cast<Int>(side), static_cast<Int>(side)};
     Grid grid(dims, false, data.data(), Grid::DataLocation::VERTEX);
     return grid.freudenthal_filtration(2, false, 1);
 }
 
-static Decomp reduced_fil(const Fil& fil, bool clearing)
+static Decomp reduced_fil(const Fil& fil, bool clearing,
+                          oineus::ColumnRepr repr = oineus::ColumnRepr::BitTree)
 {
-    Decomp dc(fil, false);                 // per-dimension blocks, like real usage
+    Decomp dc(fil, false); // per-dimension blocks, like real usage
     oineus::ReductionParams p;
     p.compute_v = true;
     p.use_clearing = clearing;
     p.n_threads = 1;
+    p.advanced.col_repr = repr;
     dc.reduce(p);
     return dc;
 }
@@ -145,7 +149,8 @@ static Decomp reduced_fil(const Fil& fil, bool clearing)
 // the core check: SiRUP pairing == from-scratch pairing of the survivor
 // filtration; reduced; and R = D V for the clearing-off case. Built from a
 // filtration so the decomposition carries real per-dimension blocks.
-static void check_removal_fil(Fil fil, const std::vector<size_t>& seeds, bool clearing)
+static void check_removal_fil(Fil fil, const std::vector<size_t>& seeds,
+                              bool clearing)
 {
     auto D = fil.boundary_matrix(1);
     auto L = coface_closure(D, seeds);
@@ -159,11 +164,12 @@ static void check_removal_fil(Fil fil, const std::vector<size_t>& seeds, bool cl
     REQUIRE(is_matrix_reduced(dc.r_data));
     REQUIRE(pairing(dc.r_data) == expected);
     if (not clearing)
-        REQUIRE(dc.is_reduced_consistent());     // R = D V, V need not be upper-tri
+        REQUIRE(dc.is_reduced_consistent()); // R = D V, V need not be upper-tri
 }
 
 // boundary-matrix path (single dimension block) -- kept for the triangle case.
-static void check_removal(const MatrixData& D, const std::vector<size_t>& seeds, bool clearing)
+static void check_removal(const MatrixData& D, const std::vector<size_t>& seeds,
+                          bool clearing)
 {
     auto L = coface_closure(D, seeds);
     auto expected = pairing(reduce_pairing_only(compact_boundary(D, L)));
@@ -175,8 +181,7 @@ static void check_removal(const MatrixData& D, const std::vector<size_t>& seeds,
     REQUIRE(dc.r_data.size() == D.size() - L.size());
     REQUIRE(is_matrix_reduced(dc.r_data));
     REQUIRE(pairing(dc.r_data) == expected);
-    if (not clearing)
-        REQUIRE(dc.is_reduced_consistent());
+    if (not clearing) REQUIRE(dc.is_reduced_consistent());
 }
 
 TEST_CASE("remove_simplices: triangle, every single-cell star")
@@ -223,6 +228,49 @@ TEST_CASE("remove_simplices: repeated successive removals stay correct")
         REQUIRE(is_matrix_reduced(dc.r_data));
         REQUIRE(pairing(dc.r_data) == pairing(reduce_pairing_only(D_cur)));
         REQUIRE(dc.is_reduced_consistent());
+    }
+}
+
+TEST_CASE("remove_simplices: batched non-triangular V removal")
+{
+    // Two triangles sharing edge {0,3}. Starting from a standard reduction,
+    // V[5] += V[7] is an invertible basis change with R[7] = 0, so R = D V
+    // stays reduced while V becomes non-upper-triangular. Removing star(0)
+    // exercises a pending lower-index removed column as a donor in a later
+    // SiRUP step.
+    MatrixData D(11);
+    D[4] = {0, 1};
+    D[5] = {0, 2};
+    D[6] = {0, 3};
+    D[7] = {1, 3};
+    D[8] = {2, 3};
+    D[9] = {4, 6, 7};
+    D[10] = {5, 6, 8};
+    const std::vector<size_t> L{0, 4, 5, 6, 9, 10};
+    const auto expected = pairing(reduce_pairing_only(compact_boundary(D, L)));
+
+    for (oineus::ColumnRepr repr:
+         {oineus::ColumnRepr::Set, oineus::ColumnRepr::Heap,
+          oineus::ColumnRepr::Full, oineus::ColumnRepr::BitTree}) {
+        CAPTURE(oineus::to_string(repr));
+        Decomp dc = reduced(D, false, repr);
+        REQUIRE(dc.r_data[7].empty());
+        Col changed_v;
+        std::set_symmetric_difference(dc.v_data[5].begin(), dc.v_data[5].end(),
+                                      dc.v_data[7].begin(), dc.v_data[7].end(),
+                                      std::back_inserter(changed_v));
+        dc.v_data[5] = std::move(changed_v);
+        REQUIRE(dc.v_data[5].back() > 5);
+        REQUIRE(dc.is_reduced_consistent());
+
+        oineus::DecompositionManipStats stats;
+        dc.remove_simplices(L, &stats, 1);
+
+        REQUIRE(is_matrix_reduced(dc.r_data));
+        REQUIRE(pairing(dc.r_data) == expected);
+        REQUIRE(dc.is_reduced_consistent());
+        REQUIRE(stats.n_queries > 0);
+        REQUIRE(stats.n_columns_scanned > 0);
     }
 }
 

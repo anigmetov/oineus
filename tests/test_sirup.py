@@ -11,12 +11,20 @@ import pytest
 
 import oineus as oin
 
+ALL_REPRS = [
+    oin.ColumnRepr.Set,
+    oin.ColumnRepr.Heap,
+    oin.ColumnRepr.Full,
+    oin.ColumnRepr.BitTree,
+]
 
-def reduce_params(clearing):
+
+def reduce_params(clearing, col_repr=oin.ColumnRepr.BitTree):
     p = oin.ReductionParams()
     p.compute_v = True
     p.n_threads = 1
     p.use_clearing = clearing
+    p.advanced.col_repr = col_repr
     return p
 
 
@@ -33,9 +41,9 @@ def diagram_dict(dgm, max_dim=4):
     return out
 
 
-def reduced(fil, clearing):
+def reduced(fil, clearing, col_repr=oin.ColumnRepr.BitTree):
     dcmp = oin.Decomposition(fil, False)
-    dcmp.reduce(reduce_params(clearing))
+    dcmp.reduce(reduce_params(clearing, col_repr))
     return dcmp
 
 
@@ -65,12 +73,14 @@ def make_fil(kind, seed):
     raise ValueError(kind)
 
 
-def check_removal(fil, seeds, clearing):
+def check_removal(
+    fil, seeds, clearing, col_repr=oin.ColumnRepr.BitTree
+):
     """SiRUP via oin.remove_simplices vs a from-scratch reduction of survivors."""
     L = list(fil.star_closure(seeds))
     assert fil.is_up_closed(L)
 
-    dcmp = reduced(fil, clearing)
+    dcmp = reduced(fil, clearing, col_repr)
     stats = oin.DecompositionManipStats()
     new_fil = oin.remove_simplices(fil, dcmp, seeds, stats=stats)
 
@@ -82,9 +92,17 @@ def check_removal(fil, seeds, clearing):
     assert got == want
 
     assert stats.n_column_additions_r >= 0 and stats.n_column_additions_v >= 0
+    assert stats.n_queries > 0
+    assert stats.n_columns_scanned > 0
     if not clearing:
         assert dcmp.is_reduced_consistent()
     return L
+
+
+@pytest.mark.parametrize("col_repr", ALL_REPRS)
+def test_requested_column_representation(col_repr):
+    fil = freudenthal_fil(side=5, seed=91)
+    check_removal(fil, [0, len(fil) // 2], False, col_repr)
 
 
 @pytest.mark.parametrize("kind", ["freudenthal", "vr", "cube"])

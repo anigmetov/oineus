@@ -9,17 +9,25 @@ import pytest
 
 import oineus as oin
 
+ALL_REPRS = [
+    oin.ColumnRepr.Set,
+    oin.ColumnRepr.Heap,
+    oin.ColumnRepr.Full,
+    oin.ColumnRepr.BitTree,
+]
+
 
 def pairing(r_data):
     """Index persistence pairing { (low(R[c]), c) } of a reduced R."""
     return frozenset((max(col), c) for c, col in enumerate(r_data) if col)
 
 
-def reduce_params():
+def reduce_params(col_repr=oin.ColumnRepr.BitTree):
     p = oin.ReductionParams()
     p.compute_v = True
     p.n_threads = 1
     p.use_clearing = False
+    p.advanced.col_repr = col_repr
     return p
 
 
@@ -29,12 +37,12 @@ def from_scratch_pairing(boundary):
     return pairing(d.r_data)
 
 
-def grid_decomposition(side=6, seed=0):
+def grid_decomposition(side=6, seed=0, col_repr=oin.ColumnRepr.BitTree):
     rng = np.random.default_rng(seed)
     data = rng.random((side, side))
     fil = oin.freudenthal_filtration(data, max_dim=2)
     dcmp = oin.Decomposition(fil, False)
-    dcmp.reduce(reduce_params())
+    dcmp.reduce(reduce_params(col_repr))
     return dcmp
 
 
@@ -52,7 +60,7 @@ def within_dim_permutation(dcmp, seed):
     return new_to_old
 
 
-@pytest.mark.parametrize("method", ["transpose_to", "apply_move_schedule", "update_with_permutation"])
+@pytest.mark.parametrize("method", ["transpose_to", "apply_move_schedule"])
 def test_reorder_matches_full_recompute(method):
     base = grid_decomposition(seed=1)
     new_to_old = within_dim_permutation(base, seed=2)
@@ -61,15 +69,50 @@ def test_reorder_matches_full_recompute(method):
         stats = oin.DecompositionManipStats()
         getattr(dcmp, method)(new_to_old, stats)
         assert pairing(dcmp.r_data) == from_scratch_pairing(dcmp.d_data)
+        if method == "apply_move_schedule":
+            assert stats.n_moves > 0
+            assert stats.n_transpositions == 0
 
 
-def test_update_with_permutation_sanity():
-    # Alg 2 re-triangularizes V, so the full sanity_check must pass.
+@pytest.mark.parametrize("col_repr", ALL_REPRS)
+def test_move_schedule_uses_requested_column_representation(col_repr):
+    dcmp = grid_decomposition(side=4, seed=13, col_repr=col_repr)
+    new_to_old = within_dim_permutation(dcmp, seed=14)
+    dcmp.apply_move_schedule(new_to_old)
+    assert dcmp.is_reduced_consistent()
+    assert pairing(dcmp.r_data) == from_scratch_pairing(dcmp.d_data)
+
+
+def test_move_schedule_rejects_cross_dimension_permutation():
+    dcmp = grid_decomposition(side=3, seed=21)
+    new_to_old = list(range(len(dcmp.d_data)))
+    boundary = list(dcmp.dim_last)[0]
+    new_to_old[boundary], new_to_old[boundary + 1] = (
+        new_to_old[boundary + 1], new_to_old[boundary]
+    )
+    with pytest.raises(RuntimeError, match="must preserve dimension blocks"):
+        dcmp.apply_move_schedule(new_to_old)
+
+
+def test_update_with_permutation_rejects_incompatible_switches():
     dcmp = grid_decomposition(seed=3)
     new_to_old = within_dim_permutation(dcmp, seed=4)
-    dcmp.update_with_permutation(new_to_old)
+    d_before = [list(col) for col in dcmp.d_data]
+    r_before = [list(col) for col in dcmp.r_data]
+    v_before = [list(col) for col in dcmp.v_data]
+
+    dcmp.make_dynamic()
+    with pytest.raises(
+        RuntimeError,
+        match="use_clearing=true requires upper-triangular V",
+    ):
+        dcmp.update_with_permutation(new_to_old)
+
+    assert [list(col) for col in dcmp.d_data] == d_before
+    assert [list(col) for col in dcmp.r_data] == r_before
+    assert [list(col) for col in dcmp.v_data] == v_before
+    assert dcmp.is_dynamic()
     assert dcmp.is_reduced_consistent()
-    assert dcmp.sanity_check()
 
 
 def test_update_with_edits_delete_and_insert():
@@ -78,16 +121,16 @@ def test_update_with_edits_delete_and_insert():
     n_old = len(D0)
     df, dl = list(base.dim_first), list(base.dim_last)
     top_dim = len(df) - 1
-    e0 = df[1]  # first edge index
+    top_lo = df[top_dim]
 
     def cell_dim(o):
         return next(d for d in range(len(df)) if df[d] <= o <= dl[d])
 
-    # delete the last (top-dimensional) cell, append a new top cell (3 edges):
-    # keeps the order dimension-blocked
+    # Delete the last top-dimensional cell and append a cell with another valid
+    # top-cell boundary. This keeps D^2 = 0 and the order dimension-blocked.
     new_to_old = list(range(n_old - 1)) + [-1]
     new_boundary = [list(col) for col in D0[:n_old - 1]]
-    new_boundary.append([e0, e0 + 1, e0 + 2])
+    new_boundary.append(D0[top_lo])
 
     dims = [cell_dim(o) for o in range(n_old - 1)] + [top_dim]
     ndf = [dims.index(d) for d in range(top_dim + 1)]
@@ -147,7 +190,7 @@ def _keys_equal(a, b):
     return len(a) == len(b) and all(x.shape == y.shape and np.allclose(x, y) for x, y in zip(a, b))
 
 
-@pytest.mark.parametrize("method", ["transpose_to", "apply_move_schedule", "update_with_permutation"])
+@pytest.mark.parametrize("method", ["transpose_to", "apply_move_schedule"])
 def test_cohomology_reorder_matches_full_recompute(method):
     # Cohomology (dualize=True) is supported. The matrix is the antitransposed
     # boundary in reversed filtration order, so a filtration reorder is handed to

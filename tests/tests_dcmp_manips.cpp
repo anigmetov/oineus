@@ -33,6 +33,28 @@ static std::set<std::pair<Int, Int>> pairing(const Decomp& d)
     return s;
 }
 
+static bool is_unit_upper_triangular(const MatrixData& m)
+{
+    for (size_t c = 0; c < m.size(); ++c) {
+        if (not std::binary_search(m[c].begin(), m[c].end(),
+                                   static_cast<Int>(c)))
+            return false;
+        if (not m[c].empty() and m[c].back() > static_cast<Int>(c))
+            return false;
+    }
+    return true;
+}
+
+static bool pivots_consistent(const Decomp& d)
+{
+    std::vector<Int> expected(d.n_rows, Int(-1));
+    for (size_t c = 0; c < d.r_data.size(); ++c)
+        if (not d.r_data[c].empty())
+            expected[static_cast<size_t>(d.r_data[c].back())]
+                    = static_cast<Int>(c);
+    return d._pivots == expected;
+}
+
 static std::vector<size_t> invert(const std::vector<size_t>& p)
 {
     std::vector<size_t> inv(p.size());
@@ -83,7 +105,7 @@ static MatrixData permute_boundary(const MatrixData& d, const std::vector<size_t
         const auto& src = d[new_to_old[k]];
         Col col;
         col.reserve(src.size());
-        for(Int r : src)
+        for (Int r: src)
             col.push_back(static_cast<Int>(old_to_new[static_cast<size_t>(r)]));
         std::sort(col.begin(), col.end());
         out[k] = std::move(col);
@@ -91,13 +113,16 @@ static MatrixData permute_boundary(const MatrixData& d, const std::vector<size_t
     return out;
 }
 
-static Decomp reduce_from_scratch(const MatrixData& d)
+static Decomp reduce_from_scratch(const MatrixData& d,
+                                  oineus::ColumnRepr repr
+                                  = oineus::ColumnRepr::BitTree)
 {
     Decomp dc(d);
     oineus::ReductionParams p;
     p.compute_v = true;
     p.use_clearing = false;
     p.n_threads = 1;
+    p.advanced.col_repr = repr;
     dc.reduce(p);
     return dc;
 }
@@ -105,8 +130,7 @@ static Decomp reduce_from_scratch(const MatrixData& d)
 static MatrixData identity_matrix(size_t n)
 {
     MatrixData m(n);
-    for(size_t i = 0; i < n; ++i)
-        m[i] = {static_cast<Int>(i)};
+    for (size_t i = 0; i < n; ++i) m[i] = {static_cast<Int>(i)};
     return m;
 }
 
@@ -115,7 +139,9 @@ static MatrixData identity_matrix(size_t n)
 static MatrixData triangle_boundary()
 {
     MatrixData d(7);
-    d[0] = {}; d[1] = {}; d[2] = {};
+    d[0] = {};
+    d[1] = {};
+    d[2] = {};
     d[3] = {0, 1};
     d[4] = {0, 2};
     d[5] = {1, 2};
@@ -123,8 +149,10 @@ static MatrixData triangle_boundary()
     return d;
 }
 
-// A small lower-star Freudenthal filtration on a random 2D grid, reduced with V.
-static Decomp grid_decomp(size_t side, unsigned seed)
+// A small lower-star Freudenthal filtration on a random 2D grid, reduced with
+// V.
+static Decomp grid_decomp(size_t side, unsigned seed,
+                          oineus::ColumnRepr repr = oineus::ColumnRepr::BitTree)
 {
     using Grid = oineus::Grid<Int, double, 2>;
     using GridPoint = typename Grid::GridPoint;
@@ -132,8 +160,7 @@ static Decomp grid_decomp(size_t side, unsigned seed)
     std::mt19937 gen(seed);
     std::uniform_real_distribution<double> dist(0.0, 1.0);
     std::vector<double> data(side * side);
-    for(auto& x : data)
-        x = dist(gen);
+    for (auto& x: data) x = dist(gen);
 
     GridPoint dims{static_cast<Int>(side), static_cast<Int>(side)};
     Grid grid(dims, false, data.data(), Grid::DataLocation::VERTEX);
@@ -144,6 +171,7 @@ static Decomp grid_decomp(size_t side, unsigned seed)
     p.compute_v = true;
     p.use_clearing = false;
     p.n_threads = 1;
+    p.advanced.col_repr = repr;
     dc.reduce(p);
     return dc;
 }
@@ -338,24 +366,95 @@ TEST_CASE("move within dimension block")
 // ---------------------------------------------------------------------------
 TEST_CASE("move stress random both directions")
 {
-    for(unsigned seed = 0; seed < 4; ++seed) {
+    for (unsigned seed = 0; seed < 4; ++seed) {
         Decomp dc = grid_decomp(5, 500 + seed);
         std::mt19937 gen(seed + 123);
 
-        for(int step = 0; step < 12; ++step) {
-            // pick a dimension block with >= 2 cells and two distinct positions in it
+        for (int step = 0; step < 12; ++step) {
+            // pick a dimension block with >= 2 cells and two distinct positions
+            // in it
             size_t d = gen() % dc.dim_first.size();
             size_t lo = static_cast<size_t>(dc.dim_first[d]);
             size_t hi = static_cast<size_t>(dc.dim_last[d]);
-            if (hi <= lo)
-                continue;
+            if (hi <= lo) continue;
             size_t a = lo + gen() % (hi - lo + 1);
             size_t b = lo + gen() % (hi - lo + 1);
-            if (a == b)
-                continue;
-            dc.move(a, b);
+            if (a == b) continue;
+            oineus::DecompositionManipStats stats;
+            dc.move(a, b, &stats);
+            REQUIRE(stats.n_moves == 1);
+            REQUIRE(stats.n_transpositions == 0);
             REQUIRE(dc.sanity_check());
+            REQUIRE(ri_consistent(dc));
+            REQUIRE(pivots_consistent(dc));
             REQUIRE(pairing(dc) == pairing(reduce_from_scratch(dc.d_data)));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// moves : exhaustive same-dimension pairs, donor path only
+// ---------------------------------------------------------------------------
+TEST_CASE("move exhaustive same-dimension pairs use donor algorithms")
+{
+    Decomp base = grid_decomp(3, 8128);
+    const MatrixData D0 = base.d_data;
+
+    for (size_t d = 0; d < base.dim_first.size(); ++d) {
+        const size_t lo = static_cast<size_t>(base.dim_first[d]);
+        const size_t hi = static_cast<size_t>(base.dim_last[d]);
+        for (size_t i = lo; i <= hi; ++i) {
+            for (size_t j = lo; j <= hi; ++j) {
+                if (i == j) continue;
+                Decomp dc = base;
+                oineus::DecompositionManipStats stats;
+                dc.move(i, j, &stats);
+
+                REQUIRE(stats.n_moves == 1);
+                REQUIRE(stats.n_transpositions == 0);
+                REQUIRE(dc.is_reduced_consistent());
+                REQUIRE(is_unit_upper_triangular(dc.v_data));
+                REQUIRE(ri_consistent(dc));
+                REQUIRE(pivots_consistent(dc));
+                REQUIRE(dc.d_data
+                        == permute_boundary(D0, move_perm(D0.size(), i, j)));
+                REQUIRE(pairing(dc) == pairing(reduce_from_scratch(dc.d_data)));
+            }
+        }
+    }
+}
+
+// Proposition 2 in Piekenbrock--Perea: donor-based MoveRight uses no more
+// column additions than the equivalent contiguous vineyard path.
+TEST_CASE("move_right column additions are bounded by vineyards")
+{
+    Decomp base = grid_decomp(3, 2718);
+    for (size_t d = 0; d < base.dim_first.size(); ++d) {
+        const size_t lo = static_cast<size_t>(base.dim_first[d]);
+        const size_t hi = static_cast<size_t>(base.dim_last[d]);
+        for (size_t i = lo; i < hi; ++i) {
+            for (size_t j = i + 1; j <= hi; ++j) {
+                Decomp moved = base;
+                oineus::DecompositionManipStats move_stats;
+                moved.move_right(i, j, &move_stats);
+
+                Decomp vineyard = base;
+                oineus::DecompositionManipStats vineyard_stats;
+                for (size_t p = i; p < j; ++p)
+                    vineyard.transpose(p, &vineyard_stats);
+
+                REQUIRE(move_stats.n_transpositions == 0);
+                // Every donor reduction adds the same basis column to R and V;
+                // n_column_additions_v therefore counts the coupled operations
+                // used in Proposition 2 (vineyards may additionally do V-only
+                // work).
+                REQUIRE(move_stats.n_column_additions_r
+                        == move_stats.n_column_additions_v);
+                REQUIRE(move_stats.n_column_additions_v
+                        <= vineyard_stats.n_column_additions_v);
+                REQUIRE(moved.d_data == vineyard.d_data);
+                REQUIRE(pairing(moved) == pairing(vineyard));
+            }
         }
     }
 }
@@ -414,12 +513,134 @@ TEST_CASE("apply_move_schedule minimal on a rotation")
     REQUIRE(dc.d_data == permute_boundary(D, new_to_old));
 }
 
-// ---------------------------------------------------------------------------
-// Luo-Nelson Alg 2 : warm-start update under a pure reorder
-// ---------------------------------------------------------------------------
-TEST_CASE("update_with_permutation (Luo-Nelson Alg 2) random within-dimension permutation")
+// Exhaust every target ordering in a nontrivial dimension block. The five
+// edge columns of a 2x2 Freudenthal grid have distinct boundaries, so this
+// checks the realized permutation as well as schedule cardinality.
+TEST_CASE("apply_move_schedule exhaustive edge-block permutations")
 {
-    for(unsigned seed = 0; seed < 5; ++seed) {
+    Decomp base = grid_decomp(2, 1618);
+    const MatrixData D0 = base.d_data;
+    const size_t lo = static_cast<size_t>(base.dim_first[1]);
+    const size_t hi = static_cast<size_t>(base.dim_last[1]);
+    std::vector<size_t> edge_order;
+    for (size_t c = lo; c <= hi; ++c) edge_order.push_back(c);
+
+    size_t n_checked = 0;
+    do {
+        std::vector<size_t> new_to_old(D0.size());
+        std::iota(new_to_old.begin(), new_to_old.end(), 0);
+        std::copy(edge_order.begin(), edge_order.end(),
+                  new_to_old.begin() + lo);
+
+        Decomp dc = base;
+        oineus::DecompositionManipStats stats;
+        const size_t n_moves = dc.apply_move_schedule(new_to_old, &stats);
+
+        REQUIRE(n_moves
+                == expected_min_moves(new_to_old, base.dim_first,
+                                      base.dim_last));
+        REQUIRE(stats.n_transpositions == 0);
+        REQUIRE(dc.is_reduced_consistent());
+        REQUIRE(is_unit_upper_triangular(dc.v_data));
+        if (n_moves > 0)
+            REQUIRE(ri_consistent(dc));
+        else
+            REQUIRE(not dc.is_dynamic());
+        REQUIRE(pivots_consistent(dc));
+        REQUIRE(dc.d_data == permute_boundary(D0, new_to_old));
+        REQUIRE(pairing(dc) == pairing(reduce_from_scratch(dc.d_data)));
+        ++n_checked;
+    }
+    while (std::next_permutation(edge_order.begin(), edge_order.end()));
+    REQUIRE(n_checked == 120);
+}
+
+TEST_CASE("apply_move_schedule rejects cross-dimension permutations")
+{
+    Decomp dc = grid_decomp(2, 1414);
+    std::vector<size_t> new_to_old(dc.d_data.size());
+    std::iota(new_to_old.begin(), new_to_old.end(), 0);
+    const size_t boundary = static_cast<size_t>(dc.dim_last[0]);
+    std::swap(new_to_old[boundary], new_to_old[boundary + 1]);
+    REQUIRE_THROWS_AS(dc.apply_move_schedule(new_to_old), std::runtime_error);
+}
+
+TEST_CASE("moves reject cross-dimension endpoints")
+{
+    Decomp dc = grid_decomp(2, 1732);
+    const size_t vertex = static_cast<size_t>(dc.dim_last[0]);
+    const size_t edge = static_cast<size_t>(dc.dim_first[1]);
+    REQUIRE_THROWS_AS(dc.move_right(vertex, edge), std::runtime_error);
+    REQUIRE_THROWS_AS(dc.move_left(edge, vertex), std::runtime_error);
+}
+
+TEST_CASE("manipulations use every requested working column representation")
+{
+    for (oineus::ColumnRepr repr:
+         {oineus::ColumnRepr::Set, oineus::ColumnRepr::Heap,
+          oineus::ColumnRepr::Full, oineus::ColumnRepr::BitTree}) {
+        CAPTURE(oineus::to_string(repr));
+        Decomp base = grid_decomp(3, 8675309, repr);
+        REQUIRE(base.col_repr_ == repr);
+        const MatrixData D0 = base.d_data;
+
+        const size_t vertex_lo = static_cast<size_t>(base.dim_first[0]);
+        Decomp vineyard = base;
+        vineyard.transpose(vertex_lo);
+        REQUIRE(vineyard.is_reduced_consistent());
+        REQUIRE(ri_consistent(vineyard));
+        REQUIRE(pairing(vineyard)
+                == pairing(reduce_from_scratch(vineyard.d_data)));
+
+        const size_t edge_lo = static_cast<size_t>(base.dim_first[1]);
+        const size_t edge_hi = static_cast<size_t>(base.dim_last[1]);
+        for (auto endpoints: {std::make_pair(edge_lo, edge_hi),
+                              std::make_pair(edge_hi, edge_lo)}) {
+            Decomp moved = base;
+            moved.move(endpoints.first, endpoints.second);
+            REQUIRE(moved.is_reduced_consistent());
+            REQUIRE(ri_consistent(moved));
+            REQUIRE(pivots_consistent(moved));
+            REQUIRE(pairing(moved)
+                    == pairing(reduce_from_scratch(moved.d_data)));
+        }
+
+        std::vector<size_t> new_to_old(D0.size());
+        std::iota(new_to_old.begin(), new_to_old.end(), 0);
+        for (size_t d = 0; d < base.dim_first.size(); ++d) {
+            const size_t lo = static_cast<size_t>(base.dim_first[d]);
+            const size_t hi = static_cast<size_t>(base.dim_last[d]);
+            std::reverse(new_to_old.begin() + lo, new_to_old.begin() + hi + 1);
+        }
+
+        Decomp scheduled = base;
+        scheduled.apply_move_schedule(new_to_old);
+        REQUIRE(scheduled.is_reduced_consistent());
+        REQUIRE(ri_consistent(scheduled));
+        REQUIRE(pivots_consistent(scheduled));
+        REQUIRE(scheduled.d_data == permute_boundary(D0, new_to_old));
+        REQUIRE(pairing(scheduled)
+                == pairing(reduce_from_scratch(scheduled.d_data)));
+
+        for (bool use_clearing: {false, true}) {
+            Decomp warm = base;
+            warm.update_with_permutation_impl_(new_to_old, use_clearing, true,
+                                               nullptr);
+            REQUIRE(warm.is_reduced_consistent());
+            REQUIRE(is_unit_upper_triangular(warm.v_data));
+            REQUIRE(warm.d_data == permute_boundary(D0, new_to_old));
+            REQUIRE(pairing(warm) == pairing(reduce_from_scratch(warm.d_data)));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Luo-Nelson Algorithm 3 : warm-start update under a pure reorder
+// ---------------------------------------------------------------------------
+TEST_CASE("Algorithm 3 no-triangularization ablation preserves D V equals R")
+{
+    bool saw_nontriangular_v = false;
+    for (unsigned seed = 0; seed < 5; ++seed) {
         Decomp base = grid_decomp(5, 300 + seed);
         const MatrixData D0 = base.d_data;
         const size_t n = D0.size();
@@ -427,7 +648,7 @@ TEST_CASE("update_with_permutation (Luo-Nelson Alg 2) random within-dimension pe
         std::vector<size_t> new_to_old(n);
         std::iota(new_to_old.begin(), new_to_old.end(), 0);
         std::mt19937 gen(seed + 31);
-        for(size_t d = 0; d < base.dim_first.size(); ++d) {
+        for (size_t d = 0; d < base.dim_first.size(); ++d) {
             size_t lo = static_cast<size_t>(base.dim_first[d]);
             size_t hi = static_cast<size_t>(base.dim_last[d]);
             std::shuffle(new_to_old.begin() + lo, new_to_old.begin() + hi + 1, gen);
@@ -435,13 +656,15 @@ TEST_CASE("update_with_permutation (Luo-Nelson Alg 2) random within-dimension pe
 
         Decomp dc = reduce_from_scratch(D0);
         oineus::DecompositionManipStats stats;
-        dc.update_with_permutation(new_to_old, &stats);
+        dc.update_with_permutation_impl_(
+                new_to_old, false, false, &stats);
 
         REQUIRE(dc.is_reduced_consistent());
-        REQUIRE(dc.sanity_check());           // V is re-triangularized into the new order
+        saw_nontriangular_v = saw_nontriangular_v
+                              or not is_unit_upper_triangular(dc.v_data);
         REQUIRE(dc.d_data == permute_boundary(D0, new_to_old));
-        REQUIRE(pairing(dc) == pairing(reduce_from_scratch(dc.d_data)));
     }
+    REQUIRE(saw_nontriangular_v);
 }
 
 // Identity permutation should leave a reduced decomposition essentially
@@ -459,9 +682,123 @@ TEST_CASE("update_with_permutation identity is a no-op reduction")
     dc.update_with_permutation(identity, &stats);
 
     REQUIRE(dc.is_reduced_consistent());
+    REQUIRE(is_unit_upper_triangular(dc.v_data));
     REQUIRE(dc.d_data == D0);
     REQUIRE(stats.n_column_additions_r == 0);
     REQUIRE(pairing(dc) == pairing(base));
+}
+
+TEST_CASE("update_with_permutation experiment switch guarantees")
+{
+    Decomp base = grid_decomp(4, 2025);
+    const MatrixData D0 = base.d_data;
+    const size_t n = D0.size();
+    std::vector<size_t> new_to_old(n);
+    std::iota(new_to_old.begin(), new_to_old.end(), 0);
+    std::mt19937 gen(2026);
+    for(size_t d = 0; d < base.dim_first.size(); ++d) {
+        const size_t lo = static_cast<size_t>(base.dim_first[d]);
+        const size_t hi = static_cast<size_t>(base.dim_last[d]);
+        std::shuffle(new_to_old.begin() + lo,
+                     new_to_old.begin() + hi + 1, gen);
+    }
+
+    bool saw_ablation_pairing_mismatch = false;
+    for(bool use_clearing : {false, true}) {
+        for(bool ensure_v_triangular : {false, true}) {
+            CAPTURE(use_clearing, ensure_v_triangular);
+            Decomp dc = reduce_from_scratch(D0);
+            const MatrixData d_before = dc.d_data;
+            const MatrixData r_before = dc.r_data;
+            const MatrixData v_before = dc.v_data;
+
+            if (use_clearing and not ensure_v_triangular) {
+                dc.make_dynamic();
+                REQUIRE_THROWS_AS(
+                        dc.update_with_permutation_impl_(
+                                new_to_old, use_clearing,
+                                ensure_v_triangular, nullptr),
+                        std::runtime_error);
+                REQUIRE(dc.d_data == d_before);
+                REQUIRE(dc.r_data == r_before);
+                REQUIRE(dc.v_data == v_before);
+                REQUIRE(dc.is_dynamic());
+                continue;
+            }
+
+            dc.update_with_permutation_impl_(
+                    new_to_old, use_clearing, ensure_v_triangular, nullptr);
+            REQUIRE(dc.is_reduced_consistent());
+            REQUIRE(dc.d_data == permute_boundary(D0, new_to_old));
+            REQUIRE(is_unit_upper_triangular(dc.v_data)
+                    == ensure_v_triangular);
+            if (ensure_v_triangular) {
+                REQUIRE(pairing(dc)
+                        == pairing(reduce_from_scratch(dc.d_data)));
+            }
+            else {
+                saw_ablation_pairing_mismatch =
+                        saw_ablation_pairing_mismatch or
+                        pairing(dc)
+                        != pairing(reduce_from_scratch(dc.d_data));
+            }
+        }
+    }
+    REQUIRE(saw_ablation_pairing_mismatch);
+}
+
+TEST_CASE("public Algorithm 3 rejects incompatible experiment switches")
+{
+    Decomp dc = grid_decomp(4, 2468);
+    const MatrixData d_before = dc.d_data;
+    const MatrixData r_before = dc.r_data;
+    const MatrixData v_before = dc.v_data;
+    std::vector<size_t> new_to_old(dc.d_data.size());
+    std::iota(new_to_old.begin(), new_to_old.end(), 0);
+    for(size_t d = 0; d < dc.dim_first.size(); ++d) {
+        const size_t lo = static_cast<size_t>(dc.dim_first[d]);
+        const size_t hi = static_cast<size_t>(dc.dim_last[d]);
+        std::reverse(new_to_old.begin() + lo,
+                     new_to_old.begin() + hi + 1);
+    }
+
+    dc.make_dynamic();
+    REQUIRE_THROWS_AS(
+            dc.update_with_permutation(new_to_old), std::runtime_error);
+    REQUIRE(dc.d_data == d_before);
+    REQUIRE(dc.r_data == r_before);
+    REQUIRE(dc.v_data == v_before);
+    REQUIRE(dc.is_dynamic());
+}
+
+TEST_CASE("retriangularized Algorithm 3 survives repeated warm starts")
+{
+    for(bool use_clearing : {false, true}) {
+        Decomp dc = grid_decomp(5, use_clearing ? 5150 : 5151);
+        std::mt19937 gen(use_clearing ? 6160 : 6161);
+
+        for(size_t step = 0; step < 5; ++step) {
+            const MatrixData d_before = dc.d_data;
+            std::vector<size_t> new_to_old(d_before.size());
+            std::iota(new_to_old.begin(), new_to_old.end(), 0);
+            for(size_t d = 0; d < dc.dim_first.size(); ++d) {
+                const size_t lo = static_cast<size_t>(dc.dim_first[d]);
+                const size_t hi = static_cast<size_t>(dc.dim_last[d]);
+                std::shuffle(new_to_old.begin() + lo,
+                             new_to_old.begin() + hi + 1, gen);
+            }
+
+            dc.update_with_permutation_impl_(
+                    new_to_old, use_clearing, true, nullptr);
+
+            REQUIRE(dc.is_reduced_consistent());
+            REQUIRE(is_unit_upper_triangular(dc.v_data));
+            REQUIRE(dc.d_data
+                    == permute_boundary(d_before, new_to_old));
+            REQUIRE(pairing(dc)
+                    == pairing(reduce_from_scratch(dc.d_data)));
+        }
+    }
 }
 
 // Build the new-order boundary for a survivors-only new_to_old (all entries
@@ -511,9 +848,9 @@ static void derive_dims(const std::vector<int>& dims, std::vector<Int>& ndf, std
 }
 
 // ---------------------------------------------------------------------------
-// Luo-Nelson Alg 3 : deletion of top cells + reorder of survivors
+// Luo-Nelson Algorithm 4 : deletion of top cells
 // ---------------------------------------------------------------------------
-TEST_CASE("update_with_edits delete top cells and reorder")
+TEST_CASE("update_with_edits delete top cells without survivor reorder")
 {
     for(unsigned seed = 0; seed < 4; ++seed) {
         Decomp base = grid_decomp(4, 400 + seed);
@@ -531,22 +868,12 @@ TEST_CASE("update_with_edits delete top cells and reorder")
         for(size_t t = 0; t < n_del; ++t)
             deleted[top_hi - t] = 1;
 
-        // survivors in old order, then shuffle within each dimension block
+        // Survivors stay in old order, so moving the deleted top-dimensional
+        // tail after them leaves V triangular without Algorithm 2.
         std::vector<long long> new_to_old;
         for(size_t o = 0; o < n_old; ++o)
             if (not deleted[o])
                 new_to_old.push_back(static_cast<long long>(o));
-        // shuffle within dimension blocks of the survivors
-        size_t pos = 0;
-        for(size_t d = 0; d < base.dim_first.size(); ++d) {
-            size_t lo = static_cast<size_t>(base.dim_first[d]);
-            size_t hi = static_cast<size_t>(base.dim_last[d]);
-            size_t cnt = 0;
-            for(size_t o = lo; o <= hi; ++o) if (not deleted[o]) ++cnt;
-            if (cnt > 1)
-                std::shuffle(new_to_old.begin() + pos, new_to_old.begin() + pos + cnt, gen);
-            pos += cnt;
-        }
 
         MatrixData newB = build_survivor_boundary(D0, new_to_old);
         std::vector<int> dims;
@@ -568,8 +895,47 @@ TEST_CASE("update_with_edits delete top cells and reorder")
     }
 }
 
+TEST_CASE("update_with_edits does not silently triangularize")
+{
+    Decomp dc = grid_decomp(4, 400);
+    const MatrixData d_before = dc.d_data;
+    const MatrixData r_before = dc.r_data;
+    const MatrixData v_before = dc.v_data;
+    const size_t n_old = dc.d_data.size();
+    const size_t top_dim = dc.dim_first.size() - 1;
+    const size_t deleted = static_cast<size_t>(dc.dim_last[top_dim]);
+
+    std::vector<long long> new_to_old;
+    new_to_old.reserve(n_old - 1);
+    for(size_t d = 0; d < dc.dim_first.size(); ++d) {
+        const size_t lo = static_cast<size_t>(dc.dim_first[d]);
+        const size_t hi = static_cast<size_t>(dc.dim_last[d]);
+        for(size_t o = hi + 1; o-- > lo;) {
+            if (o != deleted)
+                new_to_old.push_back(static_cast<long long>(o));
+        }
+    }
+
+    const MatrixData newB = build_survivor_boundary(
+            d_before, new_to_old);
+    std::vector<int> dims;
+    for(long long o : new_to_old)
+        dims.push_back(
+                cell_dim(static_cast<size_t>(o), dc.dim_first, dc.dim_last));
+    std::vector<Int> ndf, ndl;
+    derive_dims(dims, ndf, ndl);
+
+    dc.make_dynamic();
+    REQUIRE_THROWS_AS(dc.update_with_edits(new_to_old, newB, ndf, ndl),
+                      std::runtime_error);
+    REQUIRE(dc.d_data == d_before);
+    REQUIRE(dc.r_data == r_before);
+    REQUIRE(dc.v_data == v_before);
+    REQUIRE(dc.is_dynamic());
+}
+
 // ---------------------------------------------------------------------------
-// Luo-Nelson Alg 3 : insertion of new cells
+// Luo-Nelson Algorithm 4 : insertion of new cells
 // ---------------------------------------------------------------------------
 TEST_CASE("update_with_edits insert cells at end")
 {
@@ -577,41 +943,46 @@ TEST_CASE("update_with_edits insert cells at end")
     const MatrixData D0 = base.d_data;
     const size_t n_old = D0.size();
     const size_t top_dim = base.dim_first.size() - 1;
-    const Int e0 = base.dim_first[1];   // first edge index
+    const size_t top_lo = static_cast<size_t>(base.dim_first[top_dim]);
 
-    // append two new top-dimensional cells (boundary = three existing edges),
-    // which keeps the order dimension-blocked
+    // Append two copies of valid top-dimensional boundaries. Reusing a
+    // boundary is allowed algebraically and preserves D^2 = 0.
     std::vector<long long> new_to_old(n_old);
     std::iota(new_to_old.begin(), new_to_old.end(), 0);
     new_to_old.push_back(-1);
     new_to_old.push_back(-1);
 
     MatrixData newB = D0;
-    newB.push_back(Col{e0, e0 + 1, e0 + 2});
-    newB.push_back(Col{e0 + 1, e0 + 2, e0 + 3});
+    newB.push_back(D0[top_lo]);
+    newB.push_back(D0[top_lo + 1]);
 
     std::vector<int> dims;
-    for(size_t o = 0; o < n_old; ++o)
+    for (size_t o = 0; o < n_old; ++o)
         dims.push_back(cell_dim(o, base.dim_first, base.dim_last));
     dims.push_back(static_cast<int>(top_dim));
     dims.push_back(static_cast<int>(top_dim));
     std::vector<Int> ndf, ndl;
     derive_dims(dims, ndf, ndl);
 
-    Decomp dc = reduce_from_scratch(D0);
-    oineus::DecompositionManipStats st;
-    dc.update_with_edits(new_to_old, newB, ndf, ndl, &st);
+    for (oineus::ColumnRepr repr:
+         {oineus::ColumnRepr::Set, oineus::ColumnRepr::Heap,
+          oineus::ColumnRepr::Full, oineus::ColumnRepr::BitTree}) {
+        CAPTURE(oineus::to_string(repr));
+        Decomp dc = reduce_from_scratch(D0, repr);
+        oineus::DecompositionManipStats st;
+        dc.update_with_edits(new_to_old, newB, ndf, ndl, &st);
 
-    REQUIRE(dc.r_data.size() == n_old + 2);
-    REQUIRE(dc.sanity_check());
-    REQUIRE(dc.d_data == newB);
-    REQUIRE(dc.dim_first == ndf);
-    REQUIRE(dc.dim_last == ndl);
-    REQUIRE(pairing(dc) == pairing(reduce_from_scratch(newB)));
+        REQUIRE(dc.r_data.size() == n_old + 2);
+        REQUIRE(dc.sanity_check());
+        REQUIRE(dc.d_data == newB);
+        REQUIRE(dc.dim_first == ndf);
+        REQUIRE(dc.dim_last == ndl);
+        REQUIRE(pairing(dc) == pairing(reduce_from_scratch(newB)));
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Luo-Nelson Alg 3 : combined delete + reorder + insert
+// Luo-Nelson Algorithm 4 : combined delete + reorder + insert
 // ---------------------------------------------------------------------------
 TEST_CASE("update_with_edits combined delete reorder insert")
 {
@@ -620,16 +991,17 @@ TEST_CASE("update_with_edits combined delete reorder insert")
     const size_t n_old = D0.size();
     const size_t top_dim = base.dim_first.size() - 1;
     const size_t top_hi = static_cast<size_t>(base.dim_last[top_dim]);
-    const Int e0 = base.dim_first[1];
+    const size_t top_lo = static_cast<size_t>(base.dim_first[top_dim]);
 
-    // delete the last top cell; append a new top cell (boundary = three edges)
+    // Delete the last top cell and append a cell with another valid top-cell
+    // boundary, preserving D^2 = 0.
     std::vector<long long> new_to_old;
     for(size_t o = 0; o < n_old; ++o)
         if (o != top_hi)
             new_to_old.push_back(static_cast<long long>(o));
     MatrixData newB = build_survivor_boundary(D0, new_to_old);
     new_to_old.push_back(-1);
-    newB.push_back(Col{e0, e0 + 2, e0 + 4});
+    newB.push_back(D0[top_lo]);
 
     std::vector<int> dims;
     for(long long o : new_to_old)
