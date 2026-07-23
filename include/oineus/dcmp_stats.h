@@ -24,9 +24,9 @@ struct DecompositionManipStats {
     double elapsed_schedule_build {0.0};   // LCS/LIS + permutation prep
     double elapsed_transpose {0.0};        // vineyard transposition execution
     double elapsed_move {0.0};             // move (MoveLeft/MoveRight) execution
-    double elapsed_permute {0.0};          // Pr/Pc row-relabel application (Alg 2/3)
-    double elapsed_rereduce {0.0};         // re-reduction passes (Alg 2/3)
-    double elapsed_resize {0.0};           // Alg 3 insert/delete reshaping
+    double elapsed_permute {0.0};          // Pr/Pc row-relabel application (Alg 3/4)
+    double elapsed_rereduce {0.0};         // re-reduction passes (Alg 3/4)
+    double elapsed_resize {0.0};           // Alg 4 insert/delete reshaping
 
     // operation counters (the papers' headline metric)
     long long n_transpositions {0};

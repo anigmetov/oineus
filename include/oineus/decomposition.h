@@ -16,6 +16,7 @@
 #include <thread>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "taskflow/taskflow.hpp"
@@ -551,6 +552,84 @@ namespace oineus {
         r_v_matrix[current_col].store(new_col, std::memory_order_relaxed);
         return true;
     }
+
+    namespace detail {
+
+        // Runtime-selected working column for decomposition manipulation.
+        // Matrix columns stay as sorted vectors at rest; repeated XORs are
+        // performed in the representation selected by ReductionParams.
+        template<class Int> class ManipulationColumn {
+            using Storage = std::variant<SetColumn<Int>, HeapColumn<Int>,
+                                         FullColumn<Int>, BitTreeColumn<Int>>;
+            Storage data_;
+
+        public:
+            explicit ManipulationColumn(ColumnRepr repr)
+            {
+                switch (repr) {
+                case ColumnRepr::Set:
+                    data_.template emplace<SetColumn<Int>>();
+                    break;
+                case ColumnRepr::Heap:
+                    data_.template emplace<HeapColumn<Int>>();
+                    break;
+                case ColumnRepr::Full:
+                    data_.template emplace<FullColumn<Int>>();
+                    break;
+                case ColumnRepr::BitTree:
+                    data_.template emplace<BitTreeColumn<Int>>();
+                    break;
+                }
+            }
+
+            void reserve(size_t n_rows)
+            {
+                std::visit([&](auto& col) { col.reserve(n_rows); }, data_);
+            }
+
+            void load(const SparseColumn<Int>& col)
+            {
+                std::visit([&](auto& work) { work.load(col); }, data_);
+            }
+
+            void add(const SparseColumn<Int>& col)
+            {
+                std::visit([&](auto& work) { work.add(col); }, data_);
+            }
+
+            bool is_zero() const
+            {
+                return std::visit([](const auto& col) { return col.is_zero(); },
+                                  data_);
+            }
+
+            Int low() const
+            {
+                return std::visit([](const auto& col) { return col.low(); },
+                                  data_);
+            }
+
+            void to_vector(SparseColumn<Int>& out) const
+            {
+                std::visit([&](const auto& col) { col.to_vector(out); }, data_);
+            }
+        };
+
+        template<class Int> struct ManipulationWorkspace {
+            ManipulationColumn<Int> r_work;
+            ManipulationColumn<Int> v_work;
+            SparseColumn<Int> r_materialized;
+            SparseColumn<Int> v_materialized;
+
+            ManipulationWorkspace(ColumnRepr repr, size_t n_rows)
+                : r_work(repr), v_work(repr)
+            {
+                r_work.reserve(n_rows);
+                v_work.reserve(n_rows);
+            }
+        };
+
+    } // namespace detail
 
     template<typename Int_>
     struct VRUDecomposition {
@@ -1516,13 +1595,18 @@ namespace oineus {
         // dcmp.sanity_check(fil.boundary_matrix()).
         bool sanity_check(const MatrixData& d_provided = {});
 
-        // ===== decomposition manipulation (vineyards / moves / warm starts) =====
-        // Update a reduced R = DV decomposition when the filtration changes,
-        // instead of recomputing from scratch. All require
-        // is_reduced && has_matrix_v() && not dualize() (homology only).
-        // d_data is kept consistent so sanity_check() stays a valid oracle;
-        // u_data_t is invalidated (cleared). The optional stats pointer
-        // accumulates per-phase wall-clock and column-operation counts.
+        // ===== decomposition manipulation (vineyards / moves / warm starts)
+        // ===== Update a reduced R = DV decomposition when the filtration
+        // changes, instead of recomputing from scratch. All require is_reduced,
+        // has_matrix_v(), and retained d_data. Pure reorders also support
+        // cohomology in matrix-index space; edit/resize operations are homology
+        // only. d_data is kept consistent, but warm-start experiments may leave
+        // V non-triangular. In that ablation, is_reduced_consistent() verifies
+        // only reduced R and D V = R; the lows need not be the persistence
+        // pairing because V is not filtration-compatible. Active columns use
+        // the working representation recorded by the preceding reduce().
+        // u_data_t is invalidated. The optional stats pointer accumulates
+        // per-phase wall-clock and column-operation counts.
         //
         // Permutations are given as `new_to_old` vectors: new_to_old[k] is the
         // old matrix index now occupying position k.
@@ -1543,30 +1627,34 @@ namespace oineus {
 
         // Realize target order `new_to_old` as a sequence of adjacent
         // transpositions (per-dimension). Returns the number performed.
-        size_t transpose_to(const std::vector<size_t>& new_to_old, DecompositionManipStats* stats = nullptr);
+        size_t transpose_to(const std::vector<size_t>& new_to_old,
+                            DecompositionManipStats* stats = nullptr);
 
         // Moves (Busaryev; Piekenbrock-Perea 2.4): move the cell at position i
         // to position j (R = DV is invalid mid-call, valid on return).
         void move(size_t i, size_t j, DecompositionManipStats* stats = nullptr);
-        void move_right(size_t i, size_t j, DecompositionManipStats* stats = nullptr); // i < j
-        void move_left(size_t i, size_t j, DecompositionManipStats* stats = nullptr);  // i > j
+        void move_right(size_t i, size_t j,
+                        DecompositionManipStats* stats = nullptr); // i < j
+        void move_left(size_t i, size_t j,
+                       DecompositionManipStats* stats = nullptr); // i > j
 
         // Move schedule (Piekenbrock-Perea Alg 4/5): realize `new_to_old` as a
         // minimal-size set of moves via a per-dimension LIS. Returns #moves.
-        size_t apply_move_schedule(const std::vector<size_t>& new_to_old, DecompositionManipStats* stats = nullptr);
+        size_t apply_move_schedule(const std::vector<size_t>& new_to_old,
+                                   DecompositionManipStats* stats = nullptr);
 
-        // Luo-Nelson Alg 2: warm-start update under a pure reorder of a
-        // fixed-size filtration to target order `new_to_old`. Conjugates the
-        // existing (reduced) R, V, D by the reorder permutation and re-reduces
-        // R, reusing the old factorization. Leaves R reduced with the correct
-        // pairing and D V == R; V is a valid full-rank change of basis but is
-        // NOT re-triangularized into the new order (that extra Luo-Nelson pass
-        // does not affect the diagram and is deferred), so use
-        // is_reduced_consistent() rather than sanity_check() as the oracle.
+        // Luo-Nelson Algorithm 3: warm-start update under a pure reorder of a
+        // fixed-size filtration to target order `new_to_old`. Local experiment
+        // switches currently request clearing and skip Algorithm 2's
+        // MakeUpperTriangular pass. D^2 = 0 preserves D V = R under Bauer's
+        // clearing replacement, but does not ensure that V stays invertible.
+        // This implementation uses upper-triangular V as that certificate and
+        // throws before mutation when the permutation would violate it.
         void update_with_permutation(const std::vector<size_t>& new_to_old,
                                      DecompositionManipStats* stats = nullptr);
 
-        // Luo-Nelson Alg 3: warm-start update with cell insertion / deletion
+        // Luo-Nelson Algorithm 4: warm-start update with cell insertion /
+        // deletion
         // plus reorder; resizes the decomposition to new_boundary.size().
         //   new_to_old[k] = old index of the cell now at new position k, or -1
         //                   if the cell at position k is freshly inserted.
@@ -1574,10 +1662,13 @@ namespace oineus {
         //                   (n_new columns, new sorted order).
         // Deletions must be coface-closed (no surviving cell may have a deleted
         // face), which any valid filtration edit satisfies. Reuses the survivor
-        // factorization: reorders survivors to the front via Alg 2, truncates
-        // the deleted tail, then re-reduces only R over the new (warm) basis.
-        // new_dim_first/new_dim_last carry the dimension-block layout of the new
-        // filtration so the decomposition stays consistent with Oineus's
+        // factorization: reorders survivors to the front via Algorithm 3,
+        // truncates the deleted tail, then re-reduces only R over the new
+        // (warm) basis. Algorithm 4 requires triangular V before truncation, so
+        // the update throws before mutation if the local switch disables
+        // re-triangularization and the survivor reorder makes V non-triangular.
+        // new_dim_first/new_dim_last carry the dimension-block layout of the
+        // new filtration so the decomposition stays consistent with Oineus's
         // dimension-blocked model.
         void update_with_edits(const std::vector<long long>& new_to_old,
                                const MatrixData& new_boundary,
@@ -1586,27 +1677,28 @@ namespace oineus {
                                DecompositionManipStats* stats = nullptr);
 
         // SiRUP (Giunti-Lazovskis, "Pruning vineyards: updating barcodes and
-        // representative cycles by removing simplices", Algorithm 2): update the
-        // reduced R = D V decomposition when a coface-closed set of cells (a
-        // union of stars) is removed, instead of recomputing from scratch.
-        //   cells_to_remove = matrix-space indices (sorted_ids) to drop. The set
-        //     must be up-closed under the coface relation so that F \ L is again
-        //     a filtration; build it with Filtration::star_closure. It is
+        // representative cycles by removing simplices", Algorithm 2): update
+        // the reduced R = D V decomposition when a coface-closed set of cells
+        // (a union of stars) is removed, instead of recomputing from scratch.
+        //   cells_to_remove = matrix-space indices (sorted_ids) to drop. The
+        //   set
+        //     must be up-closed under the coface relation so that F \ L is
+        //     again a filtration; build it with Filtration::star_closure. It is
         //     validated here when D is available.
-        // Unlike the other manipulation methods, SiRUP reads only R and V (never
-        // D), so it does NOT require has_d_data_; d_data is compacted in lockstep
-        // only if present, keeping sanity_check() a valid oracle. The result is a
-        // reduced decomposition of F \ L with updated representative cycles in V;
-        // column indices stay in filtration order, matching
-        // Filtration::subfiltration over the survivors. Homology only (throws on
-        // dualize). Provably minimal in column additions.
+        // Unlike the other manipulation methods, SiRUP reads only R and V
+        // (never D), so it does NOT require has_d_data_; d_data is compacted in
+        // lockstep only if present, keeping sanity_check() a valid oracle. The
+        // result is a reduced decomposition of F \ L with updated
+        // representative cycles in V; column indices stay in filtration order,
+        // matching Filtration::subfiltration over the survivors. Homology only
+        // (throws on dualize). Provably minimal in column additions.
         void remove_simplices(const std::vector<size_t>& cells_to_remove,
                               DecompositionManipStats* stats = nullptr,
                               int n_threads = 1);
 
         // --- manipulation helpers ---
         // Throw std::runtime_error if a manipulation cannot be applied
-        // (not reduced, no V, or cohomology).
+        // (not reduced, no retained D, or no V).
         void check_manip_preconditions_(const char* who) const;
 
         // Reduce red[col] against `pivots` (pivots[low] = owning column index,
@@ -1615,15 +1707,53 @@ namespace oineus {
         // reduce_serial_impl but operates on the at-rest sorted columns and
         // resumes from a given pivot state. n_add_red/n_add_mir accumulate
         // the column-op counts.
-        void reduce_column_with_pivots_(MatrixData& red, MatrixData& mir, size_t col,
-                                        std::vector<Int>& pivots,
-                                        long long& n_add_red, long long& n_add_mir);
+        void reduce_column_with_pivots_(MatrixData& red, MatrixData& mir,
+                                        size_t col, std::vector<Int>& pivots,
+                                        long long& n_add_red,
+                                        long long& n_add_mir);
+        void
+        reduce_column_with_pivots_(MatrixData& red, MatrixData& mir, size_t col,
+                                   std::vector<Int>& pivots,
+                                   detail::ManipulationColumn<Int>& red_work,
+                                   detail::ManipulationColumn<Int>& mir_work,
+                                   long long& n_add_red, long long& n_add_mir);
+
+        // Internal manipulation entry points share one pair of working columns
+        // across a whole vineyard or move schedule.
+        void transpose_impl_(size_t i, DecompositionManipStats* stats,
+                             detail::ManipulationWorkspace<Int>& workspace);
+        void move_impl_(size_t i, size_t j, DecompositionManipStats* stats,
+                        detail::ManipulationWorkspace<Int>& workspace);
+        void move_right_impl_(size_t i, size_t j,
+                              DecompositionManipStats* stats,
+                              detail::ManipulationWorkspace<Int>& workspace);
+        void move_left_impl_(size_t i, size_t j, DecompositionManipStats* stats,
+                             detail::ManipulationWorkspace<Int>& workspace);
+
+        // Implementation shared by the public pure-permutation update and the
+        // survivor-to-front phase of the general update.
+        void update_with_permutation_impl_(
+                const std::vector<size_t>& new_to_old, bool use_clearing,
+                bool ensure_V_triangular, DecompositionManipStats* stats);
+
+        // Final warm reduction of R, mirroring operations into V. This
+        // implementation admits Bauer's basis replacement only when V is
+        // upper-triangular, which certifies that the replacement preserves a
+        // basis.
+        void rereduce_warm_(bool use_clearing, long long& n_add_r,
+                            long long& n_add_v);
+
+        static bool is_unit_upper_triangular_(const MatrixData& m);
+        static bool is_unit_upper_triangular_after_permutation_(
+                const MatrixData& m, const std::vector<size_t>& new_to_old,
+                const std::vector<size_t>& old_to_new);
 
         static std::vector<size_t> invert_perm(const std::vector<size_t>& p);
 
         // Throw if p is not a permutation of [0, n): wrong size, out of range,
         // or duplicate entries.
-        static void validate_permutation_(const std::vector<size_t>& p, size_t n, const char* who);
+        static void validate_permutation_(const std::vector<size_t>& p,
+                                          size_t n, const char* who);
 
         // Boolean mask of one longest strictly-increasing subsequence of `a`.
         static std::vector<char> lis_mask(const std::vector<size_t>& a);
@@ -1647,20 +1777,39 @@ namespace oineus {
         static void ri_remove_(IntSparseColumn& lst, Int c);
         // Indexed column ops that keep the row index `ri` (for matrix `m`) in
         // sync. col_add: m[dst] += src_col. col_swap: swap m[a], m[b].
-        // row_swap_adjacent: swap rows i, i+1 of m, touching only columns the
-        // index says contain those rows.
-        static void col_add_indexed_(MatrixData& m, MatrixData& ri, size_t dst, const IntSparseColumn& src_col);
-        static void col_swap_indexed_(MatrixData& m, MatrixData& ri, size_t a, size_t b);
-        static void row_swap_adjacent_indexed_(MatrixData& m, MatrixData& ri, Int i);
+        // col_swap_external swaps a matrix column with an external donor
+        // column. row_swap_adjacent: swap rows i, i+1 of m, touching only
+        // columns the index says contain those rows.
+        static void col_add_indexed_(MatrixData& m, MatrixData& ri, size_t dst,
+                                     const IntSparseColumn& src_col,
+                                     detail::ManipulationColumn<Int>& work,
+                                     IntSparseColumn& materialized);
+        static void
+        store_indexed_work_(MatrixData& m, MatrixData& ri, size_t dst,
+                            const detail::ManipulationColumn<Int>& work,
+                            IntSparseColumn& materialized);
+        static void col_swap_indexed_(MatrixData& m, MatrixData& ri, size_t a,
+                                      size_t b);
+        static void col_swap_external_indexed_(MatrixData& m, MatrixData& ri,
+                                               size_t col,
+                                               IntSparseColumn& external);
+        static size_t move_column_indexed_(MatrixData& m, MatrixData& ri,
+                                           size_t from, size_t to);
+        static size_t move_row_indexed_(MatrixData& m, MatrixData& ri,
+                                        size_t from, size_t to);
+        static void row_swap_adjacent_indexed_(MatrixData& m, MatrixData& ri,
+                                               Int i);
 
         // Relabel row entries of every column by `map` (r -> map[r]); re-sorts
         // each column (an arbitrary relabel breaks sortedness). Columns are not
         // reordered. (= left-multiply by the permutation matrix.)
-        static void relabel_rows_(MatrixData& m, const std::vector<size_t>& map);
+        static void relabel_rows_(MatrixData& m,
+                                  const std::vector<size_t>& map);
 
-        // Relaxed validity check for warm-start updates that do not
-        // re-triangularize V: R is reduced and D V == R (over Z_2). Does NOT
-        // require V upper-triangular (unlike sanity_check).
+        // Relaxed algebraic check for warm-start ablations that do not
+        // re-triangularize V: R is reduced and D V == R (over Z_2). It does not
+        // require V upper-triangular and therefore does not certify persistence
+        // pairings.
         bool is_reduced_consistent() const;
 
         // Total non-zeros (sum of column sizes) of a column-stored matrix.
@@ -2465,46 +2614,59 @@ namespace oineus {
         return in_lis;
     }
 
-    template<class Int>
-    void VRUDecomposition<Int>::reduce_column_with_pivots_(
+    template<class Int> void VRUDecomposition<Int>::reduce_column_with_pivots_(
             MatrixData& red, MatrixData& mir, size_t col,
-            std::vector<Int>& pivots, long long& n_add_red, long long& n_add_mir)
+            std::vector<Int>& pivots, long long& n_add_red,
+            long long& n_add_mir)
     {
-        using ST = SimpleSparseMatrixTraits<Int, 2>;
+        detail::ManipulationWorkspace<Int> workspace(col_repr_, n_rows);
+        reduce_column_with_pivots_(red, mir, col, pivots, workspace.r_work,
+                                   workspace.v_work, n_add_red, n_add_mir);
+    }
+
+    template<class Int> void VRUDecomposition<Int>::reduce_column_with_pivots_(
+            MatrixData& red, MatrixData& mir, size_t col,
+            std::vector<Int>& pivots, detail::ManipulationColumn<Int>& red_work,
+            detail::ManipulationColumn<Int>& mir_work, long long& n_add_red,
+            long long& n_add_mir)
+    {
+        red_work.load(red[col]);
+        mir_work.load(mir[col]);
         // Standard left-to-right reduction of a single column against the
         // current pivot state. When col shares its low with an earlier pivot
         // column, add that column (and its mirror) and repeat; the low
         // strictly decreases each step, so this terminates.
-        while(not red[col].empty()) {
-            Int lo = red[col].back();                 // low = largest row index (columns are sorted)
+        while (not red_work.is_zero()) {
+            Int lo = red_work.low();
             Int piv = pivots[lo];
             if (piv == -1) {
-                pivots[lo] = static_cast<Int>(col);   // fresh pivot for this row
+                pivots[lo] = static_cast<Int>(col); // fresh pivot for this row
                 break;
             }
-            if (static_cast<size_t>(piv) == col)
-                break;                                // already owns this low
-            ST::add_to_column(red[col], red[piv]);
+            if (static_cast<size_t>(piv) == col) break; // already owns this low
+            red_work.add(red[piv]);
             ++n_add_red;
-            ST::add_to_column(mir[col], mir[piv]);
+            mir_work.add(mir[piv]);
             ++n_add_mir;
         }
+        red_work.to_vector(red[col]);
+        mir_work.to_vector(mir[col]);
     }
 
-    template<class Int>
-    void VRUDecomposition<Int>::make_dynamic(int n_threads)
+    template<class Int> void VRUDecomposition<Int>::make_dynamic(int n_threads)
     {
-        // Builds row-incidence indices from r_data/v_data/d_data, so it needs the
-        // same at-rest, D-holding state as the rest of the manipulation API.
-        // Without this a fused decomposition would silently build bogus indices
-        // from empty matrices and set is_dynamic_ = true.
+        // Builds row-incidence indices from r_data/v_data/d_data, so it needs
+        // the same at-rest, D-holding state as the rest of the manipulation
+        // API. Without this a fused decomposition would silently build bogus
+        // indices from empty matrices and set is_dynamic_ = true.
         check_manip_preconditions_("make_dynamic");
         using ST = SimpleSparseMatrixTraits<Int, 2>;
         auto build = [&](const MatrixData& m) -> MatrixData {
-            MatrixData ri = ST::col_to_row_format_parallel(m, n_threads, 0, m.size(), static_cast<Int>(n_rows));
-            ri.resize(n_rows);          // one list per row, including trailing empty rows
-            for(auto& lst : ri)
-                std::sort(lst.begin(), lst.end());
+            MatrixData ri = ST::col_to_row_format_parallel(
+                    m, n_threads, 0, m.size(), static_cast<Int>(n_rows));
+            ri.resize(
+                    n_rows); // one list per row, including trailing empty rows
+            for (auto& lst: ri) std::sort(lst.begin(), lst.end());
             return ri;
         };
         ri_r_ = build(r_data);
@@ -2516,12 +2678,10 @@ namespace oineus {
     template<class Int>
     void VRUDecomposition<Int>::ensure_dynamic_(int n_threads)
     {
-        if (not is_dynamic_)
-            make_dynamic(n_threads);
+        if (not is_dynamic_) make_dynamic(n_threads);
     }
 
-    template<class Int>
-    void VRUDecomposition<Int>::invalidate_dynamic_()
+    template<class Int> void VRUDecomposition<Int>::invalidate_dynamic_()
     {
         is_dynamic_ = false;
         ri_r_.clear();
@@ -2539,25 +2699,54 @@ namespace oineus {
     void VRUDecomposition<Int>::ri_insert_(IntSparseColumn& lst, Int c)
     {
         auto it = std::lower_bound(lst.begin(), lst.end(), c);
-        if (it == lst.end() or *it != c)
-            lst.insert(it, c);
+        if (it == lst.end() or *it != c) lst.insert(it, c);
     }
 
     template<class Int>
     void VRUDecomposition<Int>::ri_remove_(IntSparseColumn& lst, Int c)
     {
         auto it = std::lower_bound(lst.begin(), lst.end(), c);
-        if (it != lst.end() and *it == c)
-            lst.erase(it);
+        if (it != lst.end() and *it == c) lst.erase(it);
     }
 
-    template<class Int>
-    void VRUDecomposition<Int>::col_add_indexed_(MatrixData& m, MatrixData& ri, size_t dst, const IntSparseColumn& src_col)
+    template<class Int> void VRUDecomposition<Int>::col_add_indexed_(
+            MatrixData& m, MatrixData& ri, size_t dst,
+            const IntSparseColumn& src_col,
+            detail::ManipulationColumn<Int>& work,
+            IntSparseColumn& materialized)
     {
-        using ST = SimpleSparseMatrixTraits<Int, 2>;
+        work.load(m[dst]);
+        work.add(src_col);
+        store_indexed_work_(m, ri, dst, work, materialized);
+    }
+
+    template<class Int> void VRUDecomposition<Int>::store_indexed_work_(
+            MatrixData& m, MatrixData& ri, size_t dst,
+            const detail::ManipulationColumn<Int>& work,
+            IntSparseColumn& materialized)
+    {
+        work.to_vector(materialized);
+
         const Int cdst = static_cast<Int>(dst);
-        // each row r of src_col flips membership in m[dst], so toggle dst in ri[r]
-        for(Int r : src_col) {
+        // Toggle row-incidence entries on the exact support delta. In
+        // particular, HeapColumn is lazy internally, so a donor support is not
+        // a sufficient description of the canonical result.
+        auto old_it = m[dst].begin();
+        auto new_it = materialized.begin();
+        while (old_it != m[dst].end() or new_it != materialized.end()) {
+            Int r;
+            if (new_it == materialized.end()
+                or (old_it != m[dst].end() and *old_it < *new_it)) {
+                r = *old_it++;
+            }
+            else if (old_it == m[dst].end() or *new_it < *old_it) {
+                r = *new_it++;
+            }
+            else {
+                ++old_it;
+                ++new_it;
+                continue;
+            }
             auto& lst = ri[static_cast<size_t>(r)];
             auto it = std::lower_bound(lst.begin(), lst.end(), cdst);
             if (it != lst.end() and *it == cdst)
@@ -2565,14 +2754,15 @@ namespace oineus {
             else
                 lst.insert(it, cdst);
         }
-        ST::add_to_column(m[dst], src_col);
+        m[dst].swap(materialized);
     }
 
     template<class Int>
-    void VRUDecomposition<Int>::col_swap_indexed_(MatrixData& m, MatrixData& ri, size_t a, size_t b)
+    void VRUDecomposition<Int>::col_swap_indexed_(MatrixData& m, MatrixData& ri,
+                                                  size_t a, size_t b)
     {
         const Int ca = static_cast<Int>(a), cb = static_cast<Int>(b);
-        for(Int r : m[a])                 // rows in m[a] only move a -> b in ri
+        for (Int r: m[a]) // rows in m[a] only move a -> b in ri
             if (not ri_contains_(ri[static_cast<size_t>(r)], cb)) {
                 ri_remove_(ri[static_cast<size_t>(r)], ca);
                 ri_insert_(ri[static_cast<size_t>(r)], cb);
@@ -2583,6 +2773,128 @@ namespace oineus {
                 ri_insert_(ri[static_cast<size_t>(r)], ca);
             }
         std::swap(m[a], m[b]);
+    }
+
+    template<class Int> void VRUDecomposition<Int>::col_swap_external_indexed_(
+            MatrixData& m, MatrixData& ri, size_t col,
+            IntSparseColumn& external)
+    {
+        const Int c = static_cast<Int>(col);
+        for (Int r: m[col]) ri_remove_(ri[static_cast<size_t>(r)], c);
+        for (Int r: external) ri_insert_(ri[static_cast<size_t>(r)], c);
+        std::swap(m[col], external);
+    }
+
+    template<class Int>
+    size_t VRUDecomposition<Int>::move_column_indexed_(MatrixData& m,
+                                                       MatrixData& ri,
+                                                       size_t from, size_t to)
+    {
+        if (from == to) return 0;
+        const size_t lo = std::min(from, to);
+        const size_t hi = std::max(from, to);
+        std::vector<Int> affected_rows;
+        for (size_t c = lo; c <= hi; ++c)
+            affected_rows.insert(affected_rows.end(), m[c].begin(), m[c].end());
+        std::sort(affected_rows.begin(), affected_rows.end());
+        affected_rows.erase(
+                std::unique(affected_rows.begin(), affected_rows.end()),
+                affected_rows.end());
+
+        size_t n_scanned = hi - lo + 1;
+        for (Int r: affected_rows) {
+            auto& columns = ri[static_cast<size_t>(r)];
+            auto first = std::lower_bound(columns.begin(), columns.end(),
+                                          static_cast<Int>(lo));
+            auto last = std::upper_bound(first, columns.end(),
+                                         static_cast<Int>(hi));
+            n_scanned += static_cast<size_t>(std::distance(first, last));
+            if (from < to) {
+                if (first != last and *first == static_cast<Int>(from)) {
+                    for (auto it = first; std::next(it) != last; ++it)
+                        *it = *std::next(it) - 1;
+                    *std::prev(last) = static_cast<Int>(to);
+                }
+                else {
+                    for (auto it = first; it != last; ++it) --*it;
+                }
+            }
+            else {
+                if (first != last
+                    and *std::prev(last) == static_cast<Int>(from)) {
+                    for (auto it = std::prev(last); it != first; --it)
+                        *it = *std::prev(it) + 1;
+                    *first = static_cast<Int>(to);
+                }
+                else {
+                    for (auto it = first; it != last; ++it) ++*it;
+                }
+            }
+        }
+
+        if (from < to)
+            std::rotate(m.begin() + from, m.begin() + from + 1,
+                        m.begin() + to + 1);
+        else
+            std::rotate(m.begin() + to, m.begin() + from, m.begin() + from + 1);
+        return n_scanned;
+    }
+
+    template<class Int>
+    size_t VRUDecomposition<Int>::move_row_indexed_(MatrixData& m,
+                                                    MatrixData& ri, size_t from,
+                                                    size_t to)
+    {
+        if (from == to) return 0;
+        const size_t lo = std::min(from, to);
+        const size_t hi = std::max(from, to);
+        std::vector<Int> affected_columns;
+        for (size_t r = lo; r <= hi; ++r)
+            affected_columns.insert(affected_columns.end(), ri[r].begin(),
+                                    ri[r].end());
+        std::sort(affected_columns.begin(), affected_columns.end());
+        affected_columns.erase(
+                std::unique(affected_columns.begin(), affected_columns.end()),
+                affected_columns.end());
+
+        size_t n_scanned = hi - lo + 1;
+        for (Int c: affected_columns) {
+            auto& column = m[static_cast<size_t>(c)];
+            auto first = std::lower_bound(column.begin(), column.end(),
+                                          static_cast<Int>(lo));
+            auto last = std::upper_bound(first, column.end(),
+                                         static_cast<Int>(hi));
+            n_scanned += static_cast<size_t>(std::distance(first, last));
+            if (from < to) {
+                if (first != last and *first == static_cast<Int>(from)) {
+                    for (auto it = first; std::next(it) != last; ++it)
+                        *it = *std::next(it) - 1;
+                    *std::prev(last) = static_cast<Int>(to);
+                }
+                else {
+                    for (auto it = first; it != last; ++it) --*it;
+                }
+            }
+            else {
+                if (first != last
+                    and *std::prev(last) == static_cast<Int>(from)) {
+                    for (auto it = std::prev(last); it != first; --it)
+                        *it = *std::prev(it) + 1;
+                    *first = static_cast<Int>(to);
+                }
+                else {
+                    for (auto it = first; it != last; ++it) ++*it;
+                }
+            }
+        }
+
+        if (from < to)
+            std::rotate(ri.begin() + from, ri.begin() + from + 1,
+                        ri.begin() + to + 1);
+        else
+            std::rotate(ri.begin() + to, ri.begin() + from,
+                        ri.begin() + from + 1);
+        return n_scanned;
     }
 
     template<class Int>
@@ -2627,8 +2939,17 @@ namespace oineus {
     // PP = I in D' = PDP).
     // ===================================================================
 
-    template<class Int>
-    void VRUDecomposition<Int>::transpose(size_t i, DecompositionManipStats* stats)
+    template<class Int> void
+    VRUDecomposition<Int>::transpose(size_t i, DecompositionManipStats* stats)
+    {
+        check_manip_preconditions_("transpose");
+        detail::ManipulationWorkspace<Int> workspace(col_repr_, n_rows);
+        transpose_impl_(i, stats, workspace);
+    }
+
+    template<class Int> void VRUDecomposition<Int>::transpose_impl_(
+            size_t i, DecompositionManipStats* stats,
+            detail::ManipulationWorkspace<Int>& workspace)
     {
         check_manip_preconditions_("transpose");
 
@@ -2637,26 +2958,38 @@ namespace oineus {
 
         // The two cells must be transposable: neither a face of the other.
         // sigma_{i+1} (later) cannot be a face of sigma_i; the only obstruction
-        // is sigma_i being a face of sigma_{i+1} (row i present in D column i+1).
-        if (std::binary_search(d_data[i + 1].begin(), d_data[i + 1].end(), static_cast<Int>(i)))
-            throw std::runtime_error("transpose: cells are in a face relation and cannot be transposed");
+        // is sigma_i being a face of sigma_{i+1} (row i present in D column
+        // i+1).
+        if (std::binary_search(d_data[i + 1].begin(), d_data[i + 1].end(),
+                               static_cast<Int>(i)))
+            throw std::runtime_error("transpose: cells are in a face relation "
+                                     "and cannot be transposed");
 
-        ensure_dynamic_();   // localizes the conjugation to the cells' stars
+        ensure_dynamic_(); // localizes the conjugation to the cells' stars
 
         Timer timer;
         long long n_add_r = 0, n_add_v = 0, n_queries = 0;
 
-        const bool pos_i = r_data[i].empty();      // i positive (creator)
-        const bool pos_j = r_data[i + 1].empty();  // i+1 positive
+        const bool pos_i = r_data[i].empty(); // i positive (creator)
+        const bool pos_j = r_data[i + 1].empty(); // i+1 positive
 
         auto v_has_i_in_iplus1 = [&]() {
             ++n_queries;
-            // V[i][i+1] != 0  <=>  column i+1 is in the row-i incidence list of V
+            // V[i][i+1] != 0  <=>  column i+1 is in the row-i incidence list of
+            // V
             return ri_contains_(ri_v_[i], static_cast<Int>(i + 1));
         };
 
-        auto add_r = [&](size_t src, size_t dst) { col_add_indexed_(r_data, ri_r_, dst, r_data[src]); ++n_add_r; };
-        auto add_v = [&](size_t src, size_t dst) { col_add_indexed_(v_data, ri_v_, dst, v_data[src]); ++n_add_v; };
+        auto add_r = [&](size_t src, size_t dst) {
+            col_add_indexed_(r_data, ri_r_, dst, r_data[src], workspace.r_work,
+                             workspace.r_materialized);
+            ++n_add_r;
+        };
+        auto add_v = [&](size_t src, size_t dst) {
+            col_add_indexed_(v_data, ri_v_, dst, v_data[src], workspace.v_work,
+                             workspace.v_materialized);
+            ++n_add_v;
+        };
 
         auto conjugate = [&]() {
             col_swap_indexed_(r_data, ri_r_, i, i + 1);
@@ -2670,31 +3003,40 @@ namespace oineus {
         // R columns whose low may change = stars of rows i, i+1 (plus i, i+1).
         // Snapshot their lows now; recompute _pivots only for these afterward.
         std::vector<size_t> cand{i, i + 1};
-        for(Int c : ri_r_[i]) cand.push_back(static_cast<size_t>(c));
-        for(Int c : ri_r_[i + 1]) cand.push_back(static_cast<size_t>(c));
+        for (Int c: ri_r_[i]) cand.push_back(static_cast<size_t>(c));
+        for (Int c: ri_r_[i + 1]) cand.push_back(static_cast<size_t>(c));
         std::sort(cand.begin(), cand.end());
         cand.erase(std::unique(cand.begin(), cand.end()), cand.end());
         std::vector<Int> cand_old_low(cand.size());
-        for(size_t t = 0; t < cand.size(); ++t)
-            cand_old_low[t] = r_data[cand[t]].empty() ? Int(-1) : r_data[cand[t]].back();
+        for (size_t t = 0; t < cand.size(); ++t)
+            cand_old_low[t] = r_data[cand[t]].empty() ? Int(-1)
+                                                      : r_data[cand[t]].back();
 
         if (pos_i and pos_j) {
             // Case (+,+): both positive (births)
-            if (v_has_i_in_iplus1())
-                add_v(i, i + 1);
+            if (v_has_i_in_iplus1()) add_v(i, i + 1);
 
-            Int k = _pivots[i];        // column with low_R = i (death of birth i)
-            Int l = _pivots[i + 1];    // column with low_R = i+1
+            Int k = _pivots[i]; // column with low_R = i (death of birth i)
+            Int l = _pivots[i + 1]; // column with low_R = i+1
             n_queries += 2;
             bool special = (k != -1) and (l != -1)
-                and std::binary_search(r_data[l].begin(), r_data[l].end(), static_cast<Int>(i)); // R[i,l] != 0
+                           and std::binary_search(
+                                   r_data[l].begin(), r_data[l].end(),
+                                   static_cast<Int>(i)); // R[i,l] != 0
             ++n_queries;
             if (special) {
-                if (k < l) { add_r(k, l); add_v(k, l); }
-                else       { add_r(l, k); add_v(l, k); }
+                if (k < l) {
+                    add_r(k, l);
+                    add_v(k, l);
+                }
+                else {
+                    add_r(l, k);
+                    add_v(l, k);
+                }
             }
             conjugate();
-        } else if (not pos_i and not pos_j) {
+        }
+        else if (not pos_i and not pos_j) {
             // Case (-,-): both negative (deaths)
             if (v_has_i_in_iplus1()) {
                 Int low_i = r_data[i].back();
@@ -2702,14 +3044,17 @@ namespace oineus {
                 add_r(i, i + 1);
                 add_v(i, i + 1);
                 conjugate();
-                if (not (low_i < low_j)) {   // pivots collide after swap -> reduce again
+                if (not(low_i
+                        < low_j)) { // pivots collide after swap -> reduce again
                     add_r(i, i + 1);
                     add_v(i, i + 1);
                 }
-            } else {
+            }
+            else {
                 conjugate();
             }
-        } else if (not pos_i and pos_j) {
+        }
+        else if (not pos_i and pos_j) {
             // Case (-,+): i negative, i+1 positive
             if (v_has_i_in_iplus1()) {
                 add_r(i, i + 1);
@@ -2717,30 +3062,30 @@ namespace oineus {
                 conjugate();
                 add_r(i, i + 1);
                 add_v(i, i + 1);
-            } else {
+            }
+            else {
                 conjugate();
             }
-        } else {
+        }
+        else {
             // Case (+,-): i positive, i+1 negative
-            if (v_has_i_in_iplus1())
-                add_v(i, i + 1);
+            if (v_has_i_in_iplus1()) add_v(i, i + 1);
             conjugate();
         }
 
         // Incremental pivot update: only the candidate columns' lows can have
         // changed. Clear the stale entries they owned, then set their new lows.
-        for(size_t t = 0; t < cand.size(); ++t)
-            if (cand_old_low[t] >= 0 and _pivots[cand_old_low[t]] == static_cast<Int>(cand[t]))
+        for (size_t t = 0; t < cand.size(); ++t)
+            if (cand_old_low[t] >= 0
+                and _pivots[cand_old_low[t]] == static_cast<Int>(cand[t]))
                 _pivots[cand_old_low[t]] = -1;
-        for(size_t c : cand)
+        for (size_t c: cand)
             if (not r_data[c].empty())
                 _pivots[r_data[c].back()] = static_cast<Int>(c);
 
         // U (= V^{-1} transposed) is now stale.
-        if (not u_data_t.empty())
-            u_data_t.clear();
-        for(auto& kv : is_elz_in_dim_)
-            kv.second = false;
+        if (not u_data_t.empty()) u_data_t.clear();
+        for (auto& kv: is_elz_in_dim_) kv.second = false;
 
         if (stats) {
             stats->n_transpositions += 1;
@@ -2748,15 +3093,16 @@ namespace oineus {
             stats->n_column_additions_v += n_add_v;
             stats->n_queries += n_queries;
             // localized: columns actually visited (stars of rows i, i+1)
-            stats->n_columns_scanned += static_cast<long long>(cand.size()
-                    + ri_v_[i].size() + ri_v_[i + 1].size()
+            stats->n_columns_scanned += static_cast<long long>(
+                    cand.size() + ri_v_[i].size() + ri_v_[i + 1].size()
                     + ri_d_[i].size() + ri_d_[i + 1].size());
             stats->elapsed_transpose += timer.elapsed();
         }
     }
 
-    template<class Int>
-    size_t VRUDecomposition<Int>::transpose_to(const std::vector<size_t>& new_to_old, DecompositionManipStats* stats)
+    template<class Int> size_t
+    VRUDecomposition<Int>::transpose_to(const std::vector<size_t>& new_to_old,
+                                        DecompositionManipStats* stats)
     {
         check_manip_preconditions_("transpose_to");
         const size_t n = r_data.size();
@@ -2770,6 +3116,7 @@ namespace oineus {
         // key[p] = target position of the cell currently at position p.
         // Initially position p holds old cell p, whose target is old_to_new[p].
         std::vector<size_t> key = invert_perm(new_to_old);
+        detail::ManipulationWorkspace<Int> workspace(col_repr_, n_rows);
 
         // Bubble sort key to ascending via adjacent transpositions; the number
         // of swaps equals the number of inversions (Kendall tau), which is
@@ -2779,9 +3126,9 @@ namespace oineus {
         bool changed = true;
         while (changed) {
             changed = false;
-            for(size_t p = 0; p + 1 < n; ++p) {
+            for (size_t p = 0; p + 1 < n; ++p) {
                 if (key[p] > key[p + 1]) {
-                    transpose(p, stats);
+                    transpose_impl_(p, stats, workspace);
                     std::swap(key[p], key[p + 1]);
                     ++count;
                     changed = true;
@@ -2799,70 +3146,480 @@ namespace oineus {
 
     // ===================================================================
     // Moves (Busaryev; Piekenbrock-Perea 2.4) and move schedules (Alg 4/5).
-    //
-    // A move is realized as a sequence of |i-j| adjacent transpositions. Once
-    // transpose() is localized (O(star) per step via the row index), this
-    // costs O(|i-j| * star) and subsumes the Busaryev "donor" conjugate-once
-    // approach (whole-matrix O(nnz)) for small/medium moves while matching it
-    // for large ones -- and it reuses the validated, index-maintaining
-    // transpose, so the index stays consistent across a move with no extra
-    // bookkeeping.
+    // A move repairs the affected columns once around one cyclic conjugation;
+    // unlike vineyards, it does not maintain a valid decomposition at every
+    // adjacent crossing inside the move.
     // ===================================================================
 
     template<class Int>
-    void VRUDecomposition<Int>::move_right(size_t i, size_t j, DecompositionManipStats* stats)
+    void VRUDecomposition<Int>::move_right(size_t i, size_t j,
+                                           DecompositionManipStats* stats)
     {
         check_manip_preconditions_("move_right");
-        if (i == j)
-            return;
-        if (i > j)
-            throw std::runtime_error("move_right requires i < j");
+        if (i == j) return;
+        detail::ManipulationWorkspace<Int> workspace(col_repr_, n_rows);
+        move_right_impl_(i, j, stats, workspace);
+    }
+
+    template<class Int> void VRUDecomposition<Int>::move_right_impl_(
+            size_t i, size_t j, DecompositionManipStats* stats,
+            detail::ManipulationWorkspace<Int>& workspace)
+    {
+        check_manip_preconditions_("move_right");
+        if (i == j) return;
+        if (i > j) throw std::runtime_error("move_right requires i < j");
         if (j >= n_rows)
             throw std::runtime_error("move_right: index out of range");
 
-        // Realize the move as |j-i| adjacent transpositions. Each transpose is
-        // localized (O(star)) and maintains the row index, so the move costs
-        // O((j-i) * star) -- which subsumes the donor conjugate-once approach
-        // (whole-matrix O(nnz)) for small/medium moves and matches it for large
-        // ones. transpose() fills the transposition/column/scan stats.
-        for(size_t p = i; p < j; ++p)
-            transpose(p, stats);
-        if (stats)
+        bool same_dim = false;
+        for (size_t d = 0; d < _dim_first.size(); ++d) {
+            const size_t lo = static_cast<size_t>(_dim_first[d]);
+            const size_t hi = static_cast<size_t>(_dim_last[d]);
+            if (lo <= i and i <= hi) {
+                same_dim = lo <= j and j <= hi;
+                break;
+            }
+        }
+        if (not same_dim)
+            throw std::runtime_error("move_right: indices must belong to the "
+                                     "same dimension block");
+
+        if (false) {
+            // Retained intentionally for the move-vs-vineyard ablation: this
+            // realizes one move as fully maintained adjacent transpositions.
+            for (size_t p = i; p < j; ++p) transpose_impl_(p, stats, workspace);
+            if (stats) stats->n_moves += 1;
+            return;
+        }
+
+        ensure_dynamic_();
+        Timer timer;
+        long long n_add_r = 0, n_add_v = 0, n_queries = 0, n_scanned = 0;
+
+        // Algorithm 1: I is the row-i support of V restricted to [i, j].
+        std::vector<size_t> columns_i;
+        {
+            const auto& row = ri_v_[i];
+            auto first = std::lower_bound(row.begin(), row.end(),
+                                          static_cast<Int>(i));
+            auto last = std::upper_bound(first, row.end(), static_cast<Int>(j));
+            for (auto it = first; it != last; ++it)
+                columns_i.push_back(static_cast<size_t>(*it));
+            n_queries += static_cast<long long>(columns_i.size());
+            n_scanned += static_cast<long long>(columns_i.size());
+        }
+        if (columns_i.empty() or columns_i.front() != i)
+            throw std::runtime_error("move_right: V is not upper unitriangular "
+                                     "at the moved column");
+
+        // J contains columns whose low lies in [i, j] and whose row i is
+        // nonzero.
+        std::vector<size_t> columns_j;
+        for (Int c_int: ri_r_[i]) {
+            const size_t c = static_cast<size_t>(c_int);
+            ++n_queries;
+            if (not r_data[c].empty()) {
+                const Int low = r_data[c].back();
+                if (static_cast<Int>(i) <= low and low <= static_cast<Int>(j))
+                    columns_j.push_back(c);
+            }
+        }
+        n_scanned += static_cast<long long>(ri_r_[i].size());
+
+        // Snapshot every column whose low can change, so the pivot index can be
+        // updated locally after the cyclic conjugation.
+        std::vector<size_t> candidates;
+        candidates.reserve(j - i + 1 + columns_i.size() + columns_j.size());
+        for (size_t c = i; c <= j; ++c) candidates.push_back(c);
+        candidates.insert(candidates.end(), columns_i.begin(), columns_i.end());
+        candidates.insert(candidates.end(), columns_j.begin(), columns_j.end());
+        for (size_t r = i; r <= j; ++r)
+            for (Int c: ri_r_[r]) candidates.push_back(static_cast<size_t>(c));
+        std::sort(candidates.begin(), candidates.end());
+        candidates.erase(std::unique(candidates.begin(), candidates.end()),
+                         candidates.end());
+        std::vector<Int> old_lows(candidates.size(), Int(-1));
+        for (size_t k = 0; k < candidates.size(); ++k)
+            if (not r_data[candidates[k]].empty())
+                old_lows[k] = r_data[candidates[k]].back();
+
+        // RestoreRight keeps a donor pair outside the matrices. When a lower
+        // pivot is encountered, swapping the donor with the matrix column makes
+        // the donor replacement O(1) at the column-container level.
+        auto restore_right = [&](const std::vector<size_t>& columns)
+                -> std::pair<IntSparseColumn, IntSparseColumn> {
+            if (columns.empty()) return {};
+            IntSparseColumn donor_r = r_data[columns.front()];
+            IntSparseColumn donor_v = v_data[columns.front()];
+            Int donor_low = donor_r.empty() ? Int(-1) : donor_r.back();
+            for (size_t pos = 1; pos < columns.size(); ++pos) {
+                const size_t c = columns[pos];
+                const bool current_zero = r_data[c].empty();
+                const Int current_low
+                        = current_zero ? Int(-1) : r_data[c].back();
+                const bool replace_donor
+                        = current_zero
+                          or (donor_low >= 0 and current_low < donor_low);
+                ++n_queries;
+                if (replace_donor) {
+                    col_swap_external_indexed_(r_data, ri_r_, c, donor_r);
+                    col_swap_external_indexed_(v_data, ri_v_, c, donor_v);
+                    col_add_indexed_(r_data, ri_r_, c, donor_r,
+                                     workspace.r_work,
+                                     workspace.r_materialized);
+                    col_add_indexed_(v_data, ri_v_, c, donor_v,
+                                     workspace.v_work,
+                                     workspace.v_materialized);
+                    donor_low = donor_r.empty() ? Int(-1) : donor_r.back();
+                }
+                else {
+                    col_add_indexed_(r_data, ri_r_, c, donor_r,
+                                     workspace.r_work,
+                                     workspace.r_materialized);
+                    col_add_indexed_(v_data, ri_v_, c, donor_v,
+                                     workspace.v_work,
+                                     workspace.v_materialized);
+                }
+                ++n_add_r;
+                ++n_add_v;
+                n_scanned += static_cast<long long>(donor_r.size()
+                                                    + donor_v.size());
+            }
+            return {std::move(donor_r), std::move(donor_v)};
+        };
+
+        auto donors = restore_right(columns_i);
+        (void)restore_right(columns_j);
+
+        // Apply the cyclic conjugation once, without vineyard repairs at its
+        // adjacent crossings.
+        Timer perm_timer;
+        n_scanned += static_cast<long long>(
+                move_column_indexed_(r_data, ri_r_, i, j));
+        n_scanned += static_cast<long long>(
+                move_column_indexed_(v_data, ri_v_, i, j));
+        n_scanned += static_cast<long long>(
+                move_column_indexed_(d_data, ri_d_, i, j));
+        n_scanned += static_cast<long long>(
+                move_row_indexed_(r_data, ri_r_, i, j));
+        n_scanned += static_cast<long long>(
+                move_row_indexed_(v_data, ri_v_, i, j));
+        n_scanned += static_cast<long long>(
+                move_row_indexed_(d_data, ri_d_, i, j));
+        if (stats) stats->elapsed_permute += perm_timer.elapsed();
+
+        // The saved donor becomes column j after applying the same row move.
+        auto relabel_donor = [&](IntSparseColumn& col) {
+            for (Int& r: col) {
+                if (r == static_cast<Int>(i))
+                    r = static_cast<Int>(j);
+                else if (static_cast<Int>(i) < r and r <= static_cast<Int>(j))
+                    --r;
+            }
+            std::sort(col.begin(), col.end());
+        };
+        relabel_donor(donors.first);
+        relabel_donor(donors.second);
+        col_swap_external_indexed_(r_data, ri_r_, j, donors.first);
+        col_swap_external_indexed_(v_data, ri_v_, j, donors.second);
+
+        for (size_t k = 0; k < candidates.size(); ++k)
+            if (old_lows[k] >= 0
+                and _pivots[old_lows[k]] == static_cast<Int>(candidates[k]))
+                _pivots[old_lows[k]] = -1;
+        for (size_t& c: candidates) {
+            if (c == i)
+                c = j;
+            else if (i < c and c <= j)
+                --c;
+        }
+        std::sort(candidates.begin(), candidates.end());
+        candidates.erase(std::unique(candidates.begin(), candidates.end()),
+                         candidates.end());
+        for (size_t c: candidates)
+            if (not r_data[c].empty())
+                _pivots[r_data[c].back()] = static_cast<Int>(c);
+
+        if (not u_data_t.empty()) u_data_t.clear();
+        for (auto& kv: is_elz_in_dim_) kv.second = false;
+
+        if (stats) {
             stats->n_moves += 1;
+            stats->n_column_additions_r += n_add_r;
+            stats->n_column_additions_v += n_add_v;
+            stats->n_queries += n_queries;
+            stats->n_columns_scanned += n_scanned;
+            stats->elapsed_move += timer.elapsed();
+        }
     }
 
     template<class Int>
-    void VRUDecomposition<Int>::move_left(size_t i, size_t j, DecompositionManipStats* stats)
+    void VRUDecomposition<Int>::move_left(size_t i, size_t j,
+                                          DecompositionManipStats* stats)
     {
         check_manip_preconditions_("move_left");
-        if (i == j)
-            return;
-        if (i < j)
-            throw std::runtime_error("move_left requires i > j");
+        if (i == j) return;
+        detail::ManipulationWorkspace<Int> workspace(col_repr_, n_rows);
+        move_left_impl_(i, j, stats, workspace);
+    }
+
+    template<class Int> void VRUDecomposition<Int>::move_left_impl_(
+            size_t i, size_t j, DecompositionManipStats* stats,
+            detail::ManipulationWorkspace<Int>& workspace)
+    {
+        check_manip_preconditions_("move_left");
+        if (i == j) return;
+        if (i < j) throw std::runtime_error("move_left requires i > j");
         if (i >= n_rows)
             throw std::runtime_error("move_left: index out of range");
 
-        for(size_t p = i; p > j; --p)
-            transpose(p - 1, stats);
-        if (stats)
+        size_t move_dim = _dim_first.size();
+        for (size_t d = 0; d < _dim_first.size(); ++d) {
+            const size_t lo = static_cast<size_t>(_dim_first[d]);
+            const size_t hi = static_cast<size_t>(_dim_last[d]);
+            if (lo <= i and i <= hi) {
+                if (lo <= j and j <= hi) move_dim = d;
+                break;
+            }
+        }
+        if (move_dim == _dim_first.size())
+            throw std::runtime_error("move_left: indices must belong to the "
+                                     "same dimension block");
+
+        if (false) {
+            // Retained intentionally for the move-vs-vineyard ablation: this
+            // realizes one move as fully maintained adjacent transpositions.
+            for (size_t p = i; p > j; --p)
+                transpose_impl_(p - 1, stats, workspace);
+            if (stats) stats->n_moves += 1;
+            return;
+        }
+
+        ensure_dynamic_();
+        Timer timer;
+        long long n_add_r = 0, n_add_v = 0, n_queries = 0, n_scanned = 0;
+
+        // Snapshot the columns whose lows can change: the moved column block,
+        // columns meeting its row interval, and the next block restored below.
+        std::vector<size_t> candidates;
+        for (size_t c = j; c <= i; ++c) candidates.push_back(c);
+        for (size_t r = j; r <= i; ++r)
+            for (Int c: ri_r_[r]) candidates.push_back(static_cast<size_t>(c));
+        if (_dim_first.size() == 1) {
+            for (size_t c = 0; c < r_data.size(); ++c) candidates.push_back(c);
+        }
+        else if (move_dim + 1 < _dim_first.size()) {
+            const size_t next_lo
+                    = static_cast<size_t>(_dim_first[move_dim + 1]);
+            const size_t next_hi = static_cast<size_t>(_dim_last[move_dim + 1]);
+            for (size_t c = next_lo; c <= next_hi; ++c) candidates.push_back(c);
+        }
+        std::sort(candidates.begin(), candidates.end());
+        candidates.erase(std::unique(candidates.begin(), candidates.end()),
+                         candidates.end());
+        std::vector<Int> old_lows(candidates.size(), Int(-1));
+        for (size_t k = 0; k < candidates.size(); ++k)
+            if (not r_data[candidates[k]].empty())
+                old_lows[k] = r_data[candidates[k]].back();
+
+        // Algorithm 2 first clears every subdiagonal entry V[k, i] that
+        // would fall below the diagonal after moving column i to j.
+        std::vector<size_t> columns_i;
+        std::unordered_set<Int> active_v_rows;
+        active_v_rows.reserve(v_data[i].size());
+        for (Int r: v_data[i])
+            if (static_cast<Int>(j) <= r and r < static_cast<Int>(i))
+                active_v_rows.insert(r);
+        n_scanned += static_cast<long long>(v_data[i].size());
+        bool moved_column_cached = false;
+        for (size_t k = i; k-- > j;) {
+            ++n_queries;
+            if (active_v_rows.count(static_cast<Int>(k))) {
+                if (not moved_column_cached) {
+                    workspace.r_work.load(r_data[i]);
+                    workspace.v_work.load(v_data[i]);
+                    moved_column_cached = true;
+                }
+                workspace.r_work.add(r_data[k]);
+                workspace.v_work.add(v_data[k]);
+                // The matrix row index is intentionally updated only once
+                // below. Track the queried interval locally while the selected
+                // working column remains cached.
+                for (Int r: v_data[k]) {
+                    if (static_cast<Int>(j) <= r and r < static_cast<Int>(i)) {
+                        auto [it, inserted] = active_v_rows.insert(r);
+                        if (not inserted) active_v_rows.erase(it);
+                    }
+                }
+                columns_i.push_back(k + 1);
+                ++n_add_r;
+                ++n_add_v;
+                n_scanned += static_cast<long long>(r_data[k].size()
+                                                    + v_data[k].size());
+            }
+        }
+        if (moved_column_cached) {
+            store_indexed_work_(r_data, ri_r_, i, workspace.r_work,
+                                workspace.r_materialized);
+            store_indexed_work_(v_data, ri_v_, i, workspace.v_work,
+                                workspace.v_materialized);
+        }
+
+        Timer perm_timer;
+        n_scanned += static_cast<long long>(
+                move_column_indexed_(r_data, ri_r_, i, j));
+        n_scanned += static_cast<long long>(
+                move_column_indexed_(v_data, ri_v_, i, j));
+        n_scanned += static_cast<long long>(
+                move_column_indexed_(d_data, ri_d_, i, j));
+        n_scanned += static_cast<long long>(
+                move_row_indexed_(r_data, ri_r_, i, j));
+        n_scanned += static_cast<long long>(
+                move_row_indexed_(v_data, ri_v_, i, j));
+        n_scanned += static_cast<long long>(
+                move_row_indexed_(d_data, ri_d_, i, j));
+        if (stats) stats->elapsed_permute += perm_timer.elapsed();
+
+        // RestoreLeft repeatedly cancels the maximal duplicate low, always
+        // adding the earlier column into the later one so V stays upper
+        // triangular.
+        auto restore_left = [&](const std::vector<size_t>& columns) {
+            std::set<std::pair<Int, size_t>> work;
+            for (size_t c: columns) {
+                ++n_queries;
+                if (not r_data[c].empty()) work.emplace(r_data[c].back(), c);
+            }
+            const size_t no_cached_column = r_data.size();
+            size_t cached_dst = no_cached_column;
+            auto flush_cached = [&]() {
+                if (cached_dst == no_cached_column) return;
+                store_indexed_work_(r_data, ri_r_, cached_dst, workspace.r_work,
+                                    workspace.r_materialized);
+                store_indexed_work_(v_data, ri_v_, cached_dst, workspace.v_work,
+                                    workspace.v_materialized);
+                cached_dst = no_cached_column;
+            };
+            while (work.size() > 1) {
+                auto right = std::prev(work.end());
+                auto left = std::prev(right);
+                if (left->first != right->first) {
+                    if (cached_dst == right->second) flush_cached();
+                    work.erase(right);
+                    continue;
+                }
+                const size_t src = left->second;
+                const size_t dst = right->second;
+                if (cached_dst != no_cached_column and cached_dst != dst)
+                    flush_cached();
+                if (cached_dst == no_cached_column) {
+                    workspace.r_work.load(r_data[dst]);
+                    workspace.v_work.load(v_data[dst]);
+                    cached_dst = dst;
+                }
+                work.erase(right);
+                workspace.r_work.add(r_data[src]);
+                workspace.v_work.add(v_data[src]);
+                ++n_add_r;
+                ++n_add_v;
+                n_scanned += static_cast<long long>(r_data[src].size()
+                                                    + v_data[src].size());
+                if (not workspace.r_work.is_zero())
+                    work.emplace(workspace.r_work.low(), dst);
+            }
+            flush_cached();
+        };
+
+        columns_i.push_back(j);
+        std::sort(columns_i.begin(), columns_i.end());
+        columns_i.erase(std::unique(columns_i.begin(), columns_i.end()),
+                        columns_i.end());
+        restore_left(columns_i);
+
+        // The row move can start a cascade in the next matrix-space dimension
+        // block. The reference algorithm restores that block wholesale. A raw
+        // matrix decomposition has one synthetic block, so conservatively scan
+        // the whole matrix in that case.
+        std::vector<size_t> columns_j;
+        if (_dim_first.size() == 1) {
+            columns_j.resize(r_data.size());
+            std::iota(columns_j.begin(), columns_j.end(), size_t(0));
+        }
+        else if (move_dim + 1 < _dim_first.size()) {
+            const size_t next_lo
+                    = static_cast<size_t>(_dim_first[move_dim + 1]);
+            const size_t next_hi = static_cast<size_t>(_dim_last[move_dim + 1]);
+            columns_j.resize(next_hi - next_lo + 1);
+            std::iota(columns_j.begin(), columns_j.end(), next_lo);
+        }
+        restore_left(columns_j);
+        n_scanned += static_cast<long long>(columns_j.size());
+
+        for (size_t k = 0; k < candidates.size(); ++k)
+            if (old_lows[k] >= 0
+                and _pivots[old_lows[k]] == static_cast<Int>(candidates[k]))
+                _pivots[old_lows[k]] = -1;
+        for (size_t& c: candidates) {
+            if (c == i)
+                c = j;
+            else if (j <= c and c < i)
+                ++c;
+        }
+        std::sort(candidates.begin(), candidates.end());
+        candidates.erase(std::unique(candidates.begin(), candidates.end()),
+                         candidates.end());
+        for (size_t c: candidates)
+            if (not r_data[c].empty())
+                _pivots[r_data[c].back()] = static_cast<Int>(c);
+        n_scanned += static_cast<long long>(candidates.size());
+
+        if (not u_data_t.empty()) u_data_t.clear();
+        for (auto& kv: is_elz_in_dim_) kv.second = false;
+
+        if (stats) {
             stats->n_moves += 1;
+            stats->n_column_additions_r += n_add_r;
+            stats->n_column_additions_v += n_add_v;
+            stats->n_queries += n_queries;
+            stats->n_columns_scanned += n_scanned;
+            stats->elapsed_move += timer.elapsed();
+        }
     }
 
     template<class Int>
-    void VRUDecomposition<Int>::move(size_t i, size_t j, DecompositionManipStats* stats)
+    void VRUDecomposition<Int>::move(size_t i, size_t j,
+                                     DecompositionManipStats* stats)
+    {
+        if (i == j) return;
+        check_manip_preconditions_("move");
+        detail::ManipulationWorkspace<Int> workspace(col_repr_, n_rows);
+        move_impl_(i, j, stats, workspace);
+    }
+
+    template<class Int> void VRUDecomposition<Int>::move_impl_(
+            size_t i, size_t j, DecompositionManipStats* stats,
+            detail::ManipulationWorkspace<Int>& workspace)
     {
         if (i < j)
-            move_right(i, j, stats);
+            move_right_impl_(i, j, stats, workspace);
         else if (i > j)
-            move_left(i, j, stats);
+            move_left_impl_(i, j, stats, workspace);
     }
 
-    template<class Int>
-    size_t VRUDecomposition<Int>::apply_move_schedule(const std::vector<size_t>& new_to_old, DecompositionManipStats* stats)
+    template<class Int> size_t VRUDecomposition<Int>::apply_move_schedule(
+            const std::vector<size_t>& new_to_old,
+            DecompositionManipStats* stats)
     {
         check_manip_preconditions_("apply_move_schedule");
         const size_t n = r_data.size();
         validate_permutation_(new_to_old, n, "apply_move_schedule");
+        for (size_t d = 0; d < _dim_first.size(); ++d) {
+            const size_t lo = static_cast<size_t>(_dim_first[d]);
+            const size_t hi = static_cast<size_t>(_dim_last[d]);
+            for (size_t new_pos = lo; new_pos <= hi; ++new_pos)
+                if (new_to_old[new_pos] < lo or new_to_old[new_pos] > hi)
+                    throw std::runtime_error("apply_move_schedule: permutation "
+                                             "must preserve dimension blocks");
+        }
 
         Timer t_total;
         Timer t_sched;
@@ -2885,66 +3642,73 @@ namespace oineus {
         // window that actually moved. Cells outside the window are fixed and
         // cost nothing, so the O(n log n) LIS becomes O(window log window) --
         // the rest of the call is then dominated by the moves themselves.
-        std::vector<size_t> order;             // movable cells, collected from the windows
+        std::vector<size_t> order; // movable cells, collected from the windows
         // Window per MATRIX-space dimension block: _dim_first/_dim_last are the
         // column-index blocks (== dim_first/dim_last for homology; reversed for
         // cohomology). Using these keeps the per-dimension LIS correct in both.
-        for(size_t d = 0; d < _dim_first.size(); ++d) {
+        for (size_t d = 0; d < _dim_first.size(); ++d) {
             size_t blo = static_cast<size_t>(_dim_first[d]);
             size_t bhi = static_cast<size_t>(_dim_last[d]);
-            if (bhi < blo)
-                continue;
+            if (bhi < blo) continue;
             size_t wlo = blo;
-            while (wlo <= bhi and old_to_new[wlo] == wlo)
-                ++wlo;
-            if (wlo > bhi)
-                continue;                       // whole block already in place
+            while (wlo <= bhi and old_to_new[wlo] == wlo) ++wlo;
+            if (wlo > bhi) continue; // whole block already in place
             size_t whi = bhi;
             while (old_to_new[whi] == whi)
-                --whi;                          // stops at >= wlo (wlo is movable)
-            std::vector<size_t> seq;            // target position of each cell in the window
+                --whi; // stops at >= wlo (wlo is movable)
+            std::vector<size_t>
+                    seq; // target position of each cell in the window
             seq.reserve(whi - wlo + 1);
-            for(size_t p = wlo; p <= whi; ++p)
-                seq.push_back(old_to_new[p]);
+            for (size_t p = wlo; p <= whi; ++p) seq.push_back(old_to_new[p]);
             auto mask = lis_mask(seq);
-            for(size_t t = 0; t < seq.size(); ++t)
+            for (size_t t = 0; t < seq.size(); ++t)
                 if (not mask[t])
-                    order.push_back(wlo + t);   // non-LIS window cells move
+                    order.push_back(wlo + t); // non-LIS window cells move
         }
-        std::sort(order.begin(), order.end(),
-                  [&](size_t a, size_t b) { return old_to_new[a] < old_to_new[b]; });
-        if (stats)
-            stats->elapsed_schedule_build += t_sched.elapsed();
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            return old_to_new[a] < old_to_new[b];
+        });
+        if (stats) stats->elapsed_schedule_build += t_sched.elapsed();
 
         std::vector<size_t> pos(n), cur(n);
-        std::iota(pos.begin(), pos.end(), size_t(0)); // pos[p] = old cell at position p
-        std::iota(cur.begin(), cur.end(), size_t(0)); // cur[o] = position of old cell o
+        std::iota(pos.begin(), pos.end(),
+                  size_t(0)); // pos[p] = old cell at position p
+        std::iota(cur.begin(), cur.end(),
+                  size_t(0)); // cur[o] = position of old cell o
+        detail::ManipulationWorkspace<Int> workspace(col_repr_, n_rows);
 
         size_t n_moves_done = 0;
-        for(size_t o : order) {
+        for (size_t o: order) {
             size_t t_o = old_to_new[o];
             size_t o_pos = cur[o];
             // destination = right after the predecessor (target t_o - 1) in the
             // current arrangement; t_o == 0 means the very front.
             size_t dest;
-            if (t_o == 0) {
-                dest = 0;
-            } else {
+            if (t_o == 0) { dest = 0; }
+            else {
                 size_t pred_pos = cur[new_to_old[t_o - 1]];
                 dest = (o_pos > pred_pos) ? pred_pos + 1 : pred_pos;
             }
-            if (o_pos == dest)
-                continue;
-            move(o_pos, dest, stats);
+            if (o_pos == dest) continue;
+            move_impl_(o_pos, dest, stats, workspace);
             ++n_moves_done;
-            if (o_pos < dest) {       // move_right: (o_pos, dest] shift left by one
+            if (o_pos < dest) { // move_right: (o_pos, dest] shift left by one
                 size_t moved = pos[o_pos];
-                for(size_t p = o_pos; p < dest; ++p) { pos[p] = pos[p + 1]; cur[pos[p]] = p; }
-                pos[dest] = moved; cur[moved] = dest;
-            } else {                  // move_left: [dest, o_pos) shift right by one
+                for (size_t p = o_pos; p < dest; ++p) {
+                    pos[p] = pos[p + 1];
+                    cur[pos[p]] = p;
+                }
+                pos[dest] = moved;
+                cur[moved] = dest;
+            }
+            else { // move_left: [dest, o_pos) shift right by one
                 size_t moved = pos[o_pos];
-                for(size_t p = o_pos; p > dest; --p) { pos[p] = pos[p - 1]; cur[pos[p]] = p; }
-                pos[dest] = moved; cur[moved] = dest;
+                for (size_t p = o_pos; p > dest; --p) {
+                    pos[p] = pos[p - 1];
+                    cur[pos[p]] = p;
+                }
+                pos[dest] = moved;
+                cur[moved] = dest;
             }
         }
 
@@ -2957,8 +3721,8 @@ namespace oineus {
     }
 
     // ===================================================================
-    // Luo-Nelson warm-start updates (Alg 2 / Alg 3).
-    // Notation map: their B = our d_data, their U = our v_data, their R = R.
+    // Luo-Nelson warm-start updates (Algorithms 3 and 4).
+    // Notation map: their D = our d_data, their V = our v_data, their R = R.
     // ===================================================================
 
     template<class Int>
@@ -3000,12 +3764,119 @@ namespace oineus {
     }
 
     template<class Int>
-    void VRUDecomposition<Int>::update_with_permutation(const std::vector<size_t>& new_to_old, DecompositionManipStats* stats)
+    bool VRUDecomposition<Int>::is_unit_upper_triangular_(
+            const MatrixData& m)
+    {
+        for(size_t c = 0; c < m.size(); ++c)
+            if (m[c].empty() or m[c].back() != static_cast<Int>(c))
+                return false;
+        return true;
+    }
+
+    template<class Int>
+    bool VRUDecomposition<Int>::is_unit_upper_triangular_after_permutation_(
+            const MatrixData& m,
+            const std::vector<size_t>& new_to_old,
+            const std::vector<size_t>& old_to_new)
+    {
+        for(size_t c = 0; c < m.size(); ++c) {
+            bool has_diagonal = false;
+            for(Int r : m[new_to_old[c]]) {
+                const size_t new_r = old_to_new[static_cast<size_t>(r)];
+                if (new_r > c)
+                    return false;
+                has_diagonal = has_diagonal or new_r == c;
+            }
+            if (not has_diagonal)
+                return false;
+        }
+        return true;
+    }
+
+    template<class Int>
+    void VRUDecomposition<Int>::rereduce_warm_(bool use_clearing,
+                                               long long& n_add_r,
+                                               long long& n_add_v)
+    {
+        const size_t n = r_data.size();
+        _pivots.assign(n_rows, Int(-1));
+
+        // D^2 = 0 makes Bauer's replacement V[i] = R[pivot(i)] a cycle,
+        // preserving D V = R. It does not imply that the replacement preserves
+        // a basis. Upper-triangularity is the sufficient invariant used here:
+        // the replacement has pivot i, so V stays unit upper-triangular.
+        if (use_clearing and not is_unit_upper_triangular_(v_data))
+            throw std::runtime_error(
+                    "warm-start clearing requires upper-triangular V; "
+                    "enable ensure_V_triangular or disable use_clearing");
+
+        detail::ManipulationWorkspace<Int> workspace(col_repr_, n_rows);
+        if (not use_clearing or _dim_first.empty()) {
+            for (size_t c = 0; c < n; ++c)
+                reduce_column_with_pivots_(r_data, v_data, c, _pivots,
+                                           workspace.r_work, workspace.v_work,
+                                           n_add_r, n_add_v);
+            return;
+        }
+
+        // Match reduce_serial_impl: process matrix-space dimensions from high
+        // to low, so pivots discovered in dimension q+1 can clear columns in q.
+        for (int dim = static_cast<int>(_dim_first.size()) - 1; dim >= 0;
+             --dim) {
+            const size_t first = static_cast<size_t>(_dim_first[dim]);
+            const size_t last = static_cast<size_t>(_dim_last[dim]);
+            for (size_t c = first; c <= last; ++c) {
+                if (not r_data[c].empty() and _pivots[c] >= 0) {
+                    r_data[c].clear();
+                    v_data[c] = r_data[static_cast<size_t>(_pivots[c])];
+                    continue;
+                }
+                reduce_column_with_pivots_(r_data, v_data, c, _pivots,
+                                           workspace.r_work, workspace.v_work,
+                                           n_add_r, n_add_v);
+            }
+        }
+    }
+
+    template<class Int> void VRUDecomposition<Int>::update_with_permutation(
+            const std::vector<size_t>& new_to_old,
+            DecompositionManipStats* stats)
+    {
+        // Temporary experiment controls. These will become parameters on the
+        // evaluation branch; master intentionally exposes no new API yet. This
+        // combination fails loudly when a permutation makes V non-triangular.
+        const bool use_clearing = true;
+        const bool ensure_V_triangular = false;
+        update_with_permutation_impl_(new_to_old, use_clearing,
+                                      ensure_V_triangular, stats);
+    }
+
+    template<class Int>
+    void VRUDecomposition<Int>::update_with_permutation_impl_(
+            const std::vector<size_t>& new_to_old, bool use_clearing,
+            bool ensure_V_triangular, DecompositionManipStats* stats)
     {
         check_manip_preconditions_("update_with_permutation");
         const size_t n = r_data.size();
         validate_permutation_(new_to_old, n, "update_with_permutation");
-        invalidate_dynamic_();   // not yet localized: drops the row index
+
+        auto old_to_new = invert_perm(new_to_old);
+
+        // Reject the incompatible experiment combination before touching the
+        // decomposition. Direct conjugation below transforms row `r` to
+        // old_to_new[r] and old column new_to_old[c] to target column c.
+        if (use_clearing and not ensure_V_triangular) {
+            if (not is_unit_upper_triangular_after_permutation_(
+                        v_data, new_to_old, old_to_new))
+                throw std::runtime_error(
+                        "update_with_permutation: use_clearing=true requires "
+                        "upper-triangular V after the permutation; enable "
+                        "ensure_V_triangular or disable use_clearing");
+        }
+
+        // All compatibility checks precede mutation, including invalidation of
+        // the optional row indices.
+        invalidate_dynamic_(); // not yet localized: drops the row index
 
         Timer t_total;
         if (stats) {
@@ -3013,38 +3884,36 @@ namespace oineus {
             stats->nnz_v_before = matrix_nnz_(v_data);
         }
 
-        auto old_to_new = invert_perm(new_to_old);
-
-        // Luo-Nelson Alg 2. Their B=D, U=V, R=R; for a filtration reorder both
-        // P_r and P_c^T act as "relabel rows by old_to_new". The column order
-        // is NOT fixed up front -- it emerges from re-triangularizing V.
+        // Luo-Nelson Algorithm 3. For a filtration reorder, both P_r and
+        // P_c^T act as "relabel rows by old_to_new".
         Timer t_permute;
-        // (lines 3-4) relabel rows of R, V and D; columns stay in old order.
+        // Relabel rows of R, V and D; columns stay in old order.
         // D V = R is intentionally broken here and restored by the end.
         relabel_rows_(r_data, old_to_new);
         relabel_rows_(v_data, old_to_new);
         relabel_rows_(d_data, old_to_new);
-        if (stats)
-            stats->elapsed_permute += t_permute.elapsed();
+        if (stats) stats->elapsed_permute += t_permute.elapsed();
 
         Timer t_re;
         long long ar = 0, av = 0;
 
-        // (line 5) reduce V to unique pivots, recording column ops into R.
-        std::vector<Int> vpiv(n, Int(-1));
-        for(size_t c = 0; c < n; ++c)
-            reduce_column_with_pivots_(v_data, r_data, c, vpiv, av, ar);
+        if (ensure_V_triangular) {
+            // Algorithm 2, MakeUpperTriangular: reduce V while mirroring column
+            // operations into R, then pivot-sort the coupled columns. V is full
+            // rank, so every row occurs as exactly one pivot.
+            std::vector<Int> vpiv(n, Int(-1));
+            detail::ManipulationWorkspace<Int> workspace(col_repr_, n_rows);
+            for (size_t c = 0; c < n; ++c)
+                reduce_column_with_pivots_(v_data, r_data, c, vpiv,
+                                           workspace.v_work, workspace.r_work,
+                                           av, ar);
 
-        // (lines 6-9) re-triangularize V: place the column whose V-pivot is j
-        // at position j. V is full rank, so vpiv is a permutation of [0,n) and
-        // this column reorder lands the decomposition in the new filtration
-        // order. d_data is reordered in lockstep so D V == R is restored.
-        {
             MatrixData nV(n), nR(n), nD(n);
-            for(size_t j = 0; j < n; ++j) {
+            for (size_t j = 0; j < n; ++j) {
                 Int src = vpiv[j];
                 if (src < 0)
-                    throw std::runtime_error("update_with_permutation: V not full rank (unexpected)");
+                    throw std::runtime_error("update_with_permutation: V not "
+                                             "full rank (unexpected)");
                 size_t s = static_cast<size_t>(src);
                 nV[j] = std::move(v_data[s]);
                 nR[j] = std::move(r_data[s]);
@@ -3054,11 +3923,25 @@ namespace oineus {
             r_data = std::move(nR);
             d_data = std::move(nD);
         }
+        else {
+            // Experimental ablation: conjugate all three matrices directly into
+            // the target order and skip MakeUpperTriangular. This restores
+            // D V = R immediately and preserves full rank, but V will generally
+            // not be upper-triangular.
+            MatrixData nV(n), nR(n), nD(n);
+            for(size_t j = 0; j < n; ++j) {
+                const size_t src = new_to_old[j];
+                nV[j] = std::move(v_data[src]);
+                nR[j] = std::move(r_data[src]);
+                nD[j] = std::move(d_data[src]);
+            }
+            v_data = std::move(nV);
+            r_data = std::move(nR);
+            d_data = std::move(nD);
+        }
 
-        // (line 11) reduce R to reduced form, recording column ops into V.
-        _pivots.assign(n, Int(-1));
-        for(size_t c = 0; c < n; ++c)
-            reduce_column_with_pivots_(r_data, v_data, c, _pivots, ar, av);
+        // Final Algorithm 3 reduction of R, recording column operations into V.
+        rereduce_warm_(use_clearing, ar, av);
         if (stats)
             stats->elapsed_rereduce += t_re.elapsed();
 
@@ -3071,9 +3954,13 @@ namespace oineus {
         if (stats) {
             stats->n_column_additions_r += ar;
             stats->n_column_additions_v += av;
-            // 3 row-relabels (R, V, D) + 2 reduction passes + 3 column
-            // materializations (nR, nV, nD) -- all whole-matrix
-            stats->n_columns_scanned += 8 * static_cast<long long>(n);
+            // Three row-relabels, three column materializations, final
+            // reduction, the optional V-reduction pass, the clearing guard,
+            // and the fail-fast V scan for the no-triangularization case.
+            stats->n_columns_scanned +=
+                    (use_clearing ? 9
+                                  : (ensure_V_triangular ? 8 : 7))
+                    * static_cast<long long>(n);
             stats->nnz_r_after = matrix_nnz_(r_data);
             stats->nnz_v_after = matrix_nnz_(v_data);
             stats->elapsed_total += t_total.elapsed();
@@ -3087,15 +3974,23 @@ namespace oineus {
                                                   const std::vector<Int>& new_dim_last,
                                                   DecompositionManipStats* stats)
     {
+        // Temporary experiment controls. These will become parameters on the
+        // evaluation branch; master intentionally exposes no new API yet. The
+        // warm-reduction guard rejects an incompatible non-triangular basis.
+        const bool use_clearing = true;
+        const bool ensure_V_triangular = false;
+
         check_manip_preconditions_("update_with_edits");
         if (dualize_)
             throw std::runtime_error("update_with_edits: cohomology (dualize) not supported yet "
                                      "(insert/delete under the reversed layout is not handled)");
-        invalidate_dynamic_();   // resizes; not yet localized
         const size_t n_old = r_data.size();
         const size_t n_new = new_to_old.size();
         if (new_boundary.size() != n_new)
             throw std::runtime_error("update_with_edits: new_boundary size mismatch");
+        if (new_dim_first.size() != new_dim_last.size())
+            throw std::runtime_error(
+                    "update_with_edits: dim arrays size mismatch");
 
         Timer t_total;
         if (stats) {
@@ -3130,7 +4025,7 @@ namespace oineus {
         }
 
         // Step 1: reorder the old decomposition so survivors come first (in new
-        // relative order) and deleted cells last (old order); warm via Alg 2.
+        // relative order) and deleted cells last (old order).
         Timer t_resize;
         std::vector<size_t> reorder(n_old);
         for(size_t s = 0; s < n_surv; ++s)
@@ -3141,18 +4036,36 @@ namespace oineus {
                 reorder[dp++] = o;
 
         DecompositionManipStats inner;
-        update_with_permutation(reorder, &inner);
+        const bool deleting_cells = n_surv < n_old;
+        // Algorithm 4 truncates a top-left block of V, which is valid only when
+        // V is upper-triangular. Use the experiment switch exactly as specified;
+        // either clearing's internal guard or this deletion-specific guard
+        // rejects an unsafe reorder instead of silently enabling Algorithm 2.
+        if (deleting_cells and not use_clearing
+            and not ensure_V_triangular) {
+            const auto old_to_new = invert_perm(reorder);
+            if (not is_unit_upper_triangular_after_permutation_(
+                        v_data, reorder, old_to_new))
+                throw std::runtime_error(
+                        "update_with_edits: deletion requires "
+                        "upper-triangular V after the survivor reorder; "
+                        "enable ensure_V_triangular");
+        }
+        update_with_permutation_impl_(
+                reorder, use_clearing, ensure_V_triangular, &inner);
 
-        // Step 2: drop the deleted tail. After Alg 2 the survivor columns only
-        // reference rows < n_surv, so truncating rows is clean.
+        // Step 2: drop the deleted tail. At this point V is triangular, either
+        // because Algorithm 2 ran or because the checked reorder preserved it,
+        // so survivor columns reference only rows < n_surv.
         r_data.resize(n_surv);
         v_data.resize(n_surv);
         d_data.resize(n_surv);
 
         // Step 3: rebuild to the full new order. Survivor reduced columns are
-        // relabeled by the order-preserving map rank->new position (keeps V
-        // upper-triangular); inserted cells get the new boundary column in R/D
-        // and an identity column in V.
+        // relabeled by the order-preserving map rank->new position. This keeps
+        // triangular V triangular when Algorithm 2 ran; otherwise it preserves
+        // the experimental non-triangular basis. Inserted cells get the new
+        // boundary column in R/D and an identity column in V.
         MatrixData nR(n_new), nV(n_new), nD(n_new);
         for(size_t k = 0; k < n_new; ++k) {
             if (new_to_old[k] >= 0) {
@@ -3176,8 +4089,6 @@ namespace oineus {
         d_data = std::move(nD);
         n_rows = n_new;
         // dimension layout of the new filtration (homology: _dim == dim)
-        if (new_dim_first.size() != new_dim_last.size())
-            throw std::runtime_error("update_with_edits: dim arrays size mismatch");
         dim_first = new_dim_first;
         dim_last = new_dim_last;
         _dim_first = new_dim_first;
@@ -3188,12 +4099,10 @@ namespace oineus {
         if (stats)
             stats->elapsed_resize += t_resize.elapsed();
 
-        // Step 4: re-reduce R over the warm basis (V stays upper-triangular).
+        // Step 4: re-reduce R over the warm basis.
         Timer t_re;
         long long ar = 0, av = 0;
-        _pivots.assign(n_new, Int(-1));
-        for(size_t c = 0; c < n_new; ++c)
-            reduce_column_with_pivots_(r_data, v_data, c, _pivots, ar, av);
+        rereduce_warm_(use_clearing, ar, av);
         if (stats)
             stats->elapsed_rereduce += t_re.elapsed();
 
@@ -3204,8 +4113,11 @@ namespace oineus {
         if (stats) {
             stats->n_column_additions_r += inner.n_column_additions_r + ar;
             stats->n_column_additions_v += inner.n_column_additions_v + av;
-            // inner Alg-2 reorder + rebuild materialization (nR, nV, nD) + reduce-R
-            stats->n_columns_scanned += inner.n_columns_scanned + 4 * static_cast<long long>(n_new);
+            // Inner Algorithm 3 reorder, rebuild of nR/nV/nD, final R pass,
+            // and its optional clearing guard
+            stats->n_columns_scanned += inner.n_columns_scanned
+                    + (use_clearing ? 5 : 4)
+                    * static_cast<long long>(n_new);
             stats->nnz_r_after = matrix_nnz_(r_data);
             stats->nnz_v_after = matrix_nnz_(v_data);
             stats->elapsed_total += t_total.elapsed();
@@ -3228,33 +4140,35 @@ namespace oineus {
     // processed in decreasing index order, A = row j of V is the set of columns
     // whose representative cycle uses sigma_j; B is the prefix run of strict
     // pivot-minima over (j, A...). Each column i in A then gets a single column
-    // B_k added (in R and V) -- the net of all the additions Naive removal would
-    // do -- which restores reducedness and clears row j from the survivors.
-    // Finally the removed rows/columns are dropped and the survivors compacted.
-    // Pivot convention: a column's pivot is the row of its lowest 1, or -1 for a
-    // zero column; comparisons use plain integer order, so a zero column (-1) is
-    // the smallest pivot.
-    template<class Int>
-    void VRUDecomposition<Int>::remove_simplices(const std::vector<size_t>& cells_to_remove,
-                                                 DecompositionManipStats* stats, int n_threads)
+    // B_k added (in R and V) -- the net of all the additions Naive removal
+    // would do -- which restores reducedness and clears row j from the
+    // survivors. Finally the removed rows/columns are dropped and the survivors
+    // compacted. Pivot convention: a column's pivot is the row of its lowest 1,
+    // or -1 for a zero column; comparisons use plain integer order, so a zero
+    // column (-1) is the smallest pivot.
+    template<class Int> void VRUDecomposition<Int>::remove_simplices(
+            const std::vector<size_t>& cells_to_remove,
+            DecompositionManipStats* stats, int n_threads)
     {
-        using ST = SimpleSparseMatrixTraits<Int, 2>;
-
         // Lighter preconditions than check_manip_preconditions_: SiRUP reads
         // only R and V, never D, so d_data is not required.
         if (not is_reduced)
-            throw std::runtime_error("remove_simplices: decomposition must be reduced first");
-        ensure_materialized_();        // SiRUP works on the at-rest r_data/v_data
+            throw std::runtime_error(
+                    "remove_simplices: decomposition must be reduced first");
+        ensure_materialized_(); // SiRUP works on the at-rest r_data/v_data
         if (not has_matrix_v())
-            throw std::runtime_error("remove_simplices: V matrix is required (reduce with compute_v = true)");
+            throw std::runtime_error("remove_simplices: V matrix is required "
+                                     "(reduce with compute_v = true)");
         if (dualize_)
-            throw std::runtime_error("remove_simplices: cohomology (dualize) is not supported "
+            throw std::runtime_error(
+                    "remove_simplices: cohomology (dualize) is not supported "
                     "(the paper does not adapt removal to cohomology)");
 
         const size_t n_old = r_data.size();
 
         Timer t_total;
         long long n_add_r = 0, n_add_v = 0;
+        long long n_queries = 0, n_scanned = 0;
         if (stats) {
             stats->nnz_r_before = matrix_nnz_(r_data);
             stats->nnz_v_before = matrix_nnz_(v_data);
@@ -3264,9 +4178,11 @@ namespace oineus {
         std::vector<char> dead(n_old, 0);
         std::vector<size_t> L;
         L.reserve(cells_to_remove.size());
-        for(size_t c : cells_to_remove) {
+        for (size_t c: cells_to_remove) {
+            ++n_queries;
             if (c >= n_old)
-                throw std::runtime_error("remove_simplices: index out of range");
+                throw std::runtime_error(
+                        "remove_simplices: index out of range");
             if (not dead[c]) {
                 dead[c] = 1;
                 L.push_back(c);
@@ -3277,14 +4193,19 @@ namespace oineus {
         // have a removed face, i.e. no survivor boundary column references a
         // removed row.
         if (has_d_data_) {
-            for(size_t c = 0; c < n_old; ++c) {
-                if (dead[c])
-                    continue;
-                for(Int r : d_data[c])
+            for (size_t c = 0; c < n_old; ++c) {
+                ++n_scanned;
+                if (dead[c]) continue;
+                for (Int r: d_data[c]) {
+                    ++n_queries;
                     if (dead[static_cast<size_t>(r)])
-                        throw std::runtime_error("remove_simplices: the removal set is not coface-closed "
-                                "(a surviving cell has a removed face); pass a union of stars "
+                        throw std::runtime_error(
+                                "remove_simplices: the removal set is not "
+                                "coface-closed "
+                                "(a surviving cell has a removed face); pass a "
+                                "union of stars "
                                 "(see Filtration::star_closure)");
+                }
             }
         }
 
@@ -3296,32 +4217,37 @@ namespace oineus {
         // SiRUP needs row access to V only.
         invalidate_dynamic_();
         ensure_ri_v_(n_threads);
+        n_scanned += static_cast<long long>(n_old);
+        detail::ManipulationWorkspace<Int> workspace(col_repr_, n_rows);
 
         // pivot of column c: row of its lowest 1, or -1 for a zero column. The
-        // SiRUP comparisons use plain integer order, so a zero column (-1) is the
-        // smallest pivot. Read live, because columns are modified in place.
+        // SiRUP comparisons use plain integer order, so a zero column (-1) is
+        // the smallest pivot. Read live, because columns are modified in place.
         auto pkey = [&](size_t c) -> Int {
             return r_data[c].empty() ? Int(-1) : r_data[c].back();
         };
 
-        for(size_t j : L) {
-            // A = { i : V[j,i] != 0, i != j }, increasing. Dead cofaces have
-            // already been cleared and pulled out of ri_v_, so they do not show
-            // up here.
+        for (size_t j: L) {
+            // A = { i : V[j,i] != 0, i != j }, increasing. Columns removed at
+            // earlier (larger) indices have already been cleared and pulled out
+            // of ri_v_. Columns scheduled for removal at smaller indices must
+            // still participate: their updated values are donors in later
+            // removal steps when V is not upper-triangular.
             std::vector<size_t> A;
             A.reserve(ri_v_[j].size());
-            for(Int ci : ri_v_[j]) {
+            for (Int ci: ri_v_[j]) {
                 size_t i = static_cast<size_t>(ci);
-                if (i != j and not dead[i])
-                    A.push_back(i);
+                if (i != j) A.push_back(i);
             }
+            n_scanned += static_cast<long long>(ri_v_[j].size());
 
             // B = j followed by the A columns whose pivot is a new strict
             // minimum. Built from the pre-update pivots: nothing in this j-step
             // has been modified yet, so pkey is the original value here.
             std::vector<size_t> B{j};
             Int run_min = pkey(j);
-            for(size_t i : A) {
+            for (size_t i: A) {
+                ++n_queries;
                 Int ki = pkey(i);
                 if (ki < run_min) {
                     B.push_back(i);
@@ -3329,100 +4255,116 @@ namespace oineus {
                 }
             }
 
-            // for each i in A, decreasing: add the right B column to R[i], V[i].
-            // The k-lookup uses LIVE pivots (columns mutate in place), so it is a
-            // linear scan -- B is small (bounded by the cells in dim(sigma_j)).
-            for(auto it = A.rbegin(); it != A.rend(); ++it) {
+            // for each i in A, decreasing: add the right B column to R[i],
+            // V[i]. The k-lookup uses LIVE pivots (columns mutate in place), so
+            // it is a linear scan -- B is small (bounded by the cells in
+            // dim(sigma_j)).
+            for (auto it = A.rbegin(); it != A.rend(); ++it) {
                 size_t i = *it;
+                ++n_queries;
                 Int ki = pkey(i);
                 // smallest index k in B with pkey(B[k]) <= ki
                 size_t k = B.size();
-                for(size_t idx = 0; idx < B.size(); ++idx)
-                    if (pkey(B[idx]) <= ki) { k = idx; break; }
+                for (size_t idx = 0; idx < B.size(); ++idx) {
+                    ++n_queries;
+                    if (pkey(B[idx]) <= ki) {
+                        k = idx;
+                        break;
+                    }
+                }
                 if (k == B.size())
-                    throw std::runtime_error("remove_simplices: internal error -- no B column found");
-                if (B[k] == i)             // i is itself in B; step one earlier
-                    --k;                   // k >= 1 here, since B[0] = j != i
+                    throw std::runtime_error("remove_simplices: internal error "
+                                             "-- no B column found");
+                if (B[k] == i) // i is itself in B; step one earlier
+                    --k; // k >= 1 here, since B[0] = j != i
                 size_t bk = B[k];
-                // add column bk to column i in R (a zero bk leaves R unchanged --
-                // skip it, paper Prop 3.5) and in V (keeping the V row index).
+                // add column bk to column i in R (a zero bk leaves R unchanged
+                // -- skip it, paper Prop 3.5) and in V (keeping the V row
+                // index).
                 if (not r_data[bk].empty()) {
-                    ST::add_to_column(r_data[i], r_data[bk]);
+                    workspace.r_work.load(r_data[i]);
+                    workspace.r_work.add(r_data[bk]);
+                    workspace.r_work.to_vector(r_data[i]);
                     ++n_add_r;
                 }
-                col_add_indexed_(v_data, ri_v_, i, v_data[bk]);
+                col_add_indexed_(v_data, ri_v_, i, v_data[bk], workspace.v_work,
+                                 workspace.v_materialized);
                 ++n_add_v;
+                n_scanned += 2;
             }
 
             // remove column/row j: after the loop row j is clear in every
-            // surviving column, so drop column j and pull it from the V row index
-            // so later A's never see it.
-            for(Int r : v_data[j])
+            // surviving column, so drop column j and pull it from the V row
+            // index so later A's never see it.
+            for (Int r: v_data[j])
                 ri_remove_(ri_v_[static_cast<size_t>(r)], static_cast<Int>(j));
             v_data[j].clear();
             r_data[j].clear();
         }
 
-        // -------- compaction: drop removed rows/columns, renumber survivors ----
+        // -------- compaction: drop removed rows/columns, renumber survivors
+        // ----
         const size_t n_new = n_old - L.size();
-        std::vector<size_t> old_to_new(n_old, n_old);   // n_old = "removed" sentinel
+        std::vector<size_t> old_to_new(n_old,
+                                       n_old); // n_old = "removed" sentinel
         {
             size_t p = 0;
-            for(size_t c = 0; c < n_old; ++c)
-                if (not dead[c])
-                    old_to_new[c] = p++;
+            for (size_t c = 0; c < n_old; ++c)
+                if (not dead[c]) old_to_new[c] = p++;
         }
 
         // old per-column dimension (to rebuild the dimension blocks)
         std::vector<dim_type> old_dim(n_old, 0);
-        for(dim_type d = 0; d < dim_first.size(); ++d)
-            for(Int c = dim_first[d]; c <= dim_last[d]; ++c)
+        for (dim_type d = 0; d < dim_first.size(); ++d)
+            for (Int c = dim_first[d]; c <= dim_last[d]; ++c)
                 old_dim[static_cast<size_t>(c)] = d;
+        n_scanned += static_cast<long long>(n_old);
 
         MatrixData nR(n_new), nV(n_new), nD;
-        if (has_d_data_)
-            nD.resize(n_new);
+        if (has_d_data_) nD.resize(n_new);
         std::vector<dim_type> new_dim(n_new, 0);
 
         auto renumber = [&](const IntSparseColumn& src, const char* what) {
             IntSparseColumn out;
             out.reserve(src.size());
-            for(Int r : src) {
+            for (Int r: src) {
                 size_t nr = old_to_new[static_cast<size_t>(r)];
                 if (nr == n_old)
-                    throw std::runtime_error(std::string("remove_simplices: internal error -- ")
-                            + what + " column of a survivor references a removed row");
+                    throw std::runtime_error(
+                            std::string("remove_simplices: internal error -- ")
+                            + what
+                            + " column of a survivor references a removed row");
                 out.push_back(static_cast<Int>(nr));
             }
-            return out;               // order-preserving relabel keeps it sorted
+            return out; // order-preserving relabel keeps it sorted
         };
 
-        for(size_t c = 0; c < n_old; ++c) {
-            if (dead[c])
-                continue;
+        for (size_t c = 0; c < n_old; ++c) {
+            ++n_scanned;
+            if (dead[c]) continue;
             size_t p = old_to_new[c];
             new_dim[p] = old_dim[c];
             nR[p] = renumber(r_data[c], "R");
             nV[p] = renumber(v_data[c], "V");
-            if (has_d_data_)
-                nD[p] = renumber(d_data[c], "D");
+            if (has_d_data_) nD[p] = renumber(d_data[c], "D");
         }
 
         r_data = std::move(nR);
         v_data = std::move(nV);
-        if (has_d_data_)
-            d_data = std::move(nD);
+        if (has_d_data_) d_data = std::move(nD);
 
         // rebuild dimension blocks from new_dim (non-decreasing); missing dims
         // get an empty range (dim_last < dim_first) so dim loops skip them.
         dim_type max_dim = 0;
-        for(size_t p = 0; p < n_new; ++p)
+        for (size_t p = 0; p < n_new; ++p)
             max_dim = std::max(max_dim, new_dim[p]);
+        n_scanned += static_cast<long long>(n_new);
         dim_first.assign(max_dim + 1, 0);
         dim_last.assign(max_dim + 1, -1);
         {
             std::vector<char> seen(max_dim + 1, 0);
-            for(size_t p = 0; p < n_new; ++p) {
+            for (size_t p = 0; p < n_new; ++p) {
+                ++n_scanned;
                 dim_type d = new_dim[p];
                 if (not seen[d]) {
                     dim_first[d] = static_cast<Int>(p);
@@ -3431,27 +4373,30 @@ namespace oineus {
                 dim_last[d] = static_cast<Int>(p);
             }
         }
-        _dim_first = dim_first;        // homology: matrix dims == filtration dims
+        _dim_first = dim_first; // homology: matrix dims == filtration dims
         _dim_last = dim_last;
 
         // rebuild pivots over the compacted R
         _pivots.assign(n_new, Int(-1));
-        for(size_t p = 0; p < n_new; ++p)
+        for (size_t p = 0; p < n_new; ++p) {
+            ++n_scanned;
             if (not r_data[p].empty())
                 _pivots[r_data[p].back()] = static_cast<Int>(p);
+        }
 
         n_rows = n_new;
-        if (not u_data_t.empty())
-            u_data_t.clear();
+        if (not u_data_t.empty()) u_data_t.clear();
         is_elz_in_dim_.clear();
-        for(dim_type d = 0; d < dim_first.size(); ++d)
+        for (dim_type d = 0; d < dim_first.size(); ++d)
             is_elz_in_dim_[d] = false;
-        invalidate_dynamic_();         // ri_v_ is now stale / wrong-sized
+        invalidate_dynamic_(); // ri_v_ is now stale / wrong-sized
         is_reduced = true;
 
         if (stats) {
             stats->n_column_additions_r += n_add_r;
             stats->n_column_additions_v += n_add_v;
+            stats->n_queries += n_queries;
+            stats->n_columns_scanned += n_scanned;
             stats->nnz_r_after = matrix_nnz_(r_data);
             stats->nnz_v_after = matrix_nnz_(v_data);
             stats->elapsed_total += t_total.elapsed();
