@@ -212,7 +212,8 @@ void init_oineus_dcmp_stats(nb::module_& m)
             long long, long long, long long, long long, long long, size_t,
             size_t, size_t, size_t>;
     using StatsState
-            = std::tuple<Vineyards, Moves, Warm, SiRUP, LegacyStatsState>;
+            = std::tuple<bool, Vineyards, Moves, Warm, SiRUP,
+                         LegacyStatsState>;
     auto legacy_state = [](const Stats& s) -> LegacyStatsState {
         return std::make_tuple(
                 s.elapsed_total, s.elapsed_schedule_build,
@@ -244,6 +245,8 @@ void init_oineus_dcmp_stats(nb::module_& m)
     nb::class_<Stats>(m, "DecompositionManipStats",
             "Method-separated profiling record for decomposition manipulation")
             .def(nb::init<>())
+            .def_rw("collect_nnz", &Stats::collect_nnz,
+                    "Collect before/after nonzero counts by scanning R and V")
             .def_rw("vineyards", &Stats::vineyards)
             .def_rw("move_schedules", &Stats::move_schedules)
             .def_rw("warm_starts", &Stats::warm_starts)
@@ -279,17 +282,18 @@ void init_oineus_dcmp_stats(nb::module_& m)
             .def("__getstate__",
                     [legacy_state](const Stats& s) -> StatsState {
                 return std::make_tuple(
-                        s.vineyards, s.move_schedules, s.warm_starts,
-                        s.sirup, legacy_state(s));
+                        s.collect_nnz, s.vineyards, s.move_schedules,
+                        s.warm_starts, s.sirup, legacy_state(s));
             })
             .def("__setstate__",
                     [set_legacy_state](Stats& s, const StatsState& t) {
                         new (&s) Stats();
-                        s.vineyards = std::get<0>(t);
-                        s.move_schedules = std::get<1>(t);
-                        s.warm_starts = std::get<2>(t);
-                        s.sirup = std::get<3>(t);
-                        const auto& legacy = std::get<4>(t);
+                        s.collect_nnz = std::get<0>(t);
+                        s.vineyards = std::get<1>(t);
+                        s.move_schedules = std::get<2>(t);
+                        s.warm_starts = std::get<3>(t);
+                        s.sirup = std::get<4>(t);
+                        const auto& legacy = std::get<5>(t);
                         Base latest;
                         latest.nnz_r_before = std::get<13>(legacy);
                         latest.nnz_r_after = std::get<14>(legacy);

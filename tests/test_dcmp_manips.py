@@ -260,6 +260,7 @@ def test_stats_pickle_and_counters():
     dcmp = grid_decomposition(seed=7)
     new_to_old = within_dim_permutation(dcmp, seed=8)
     stats = oin.DecompositionManipStats()
+    assert stats.collect_nnz
     dcmp.transpose_to(new_to_old, stats)
     vineyard_stats = stats.vineyards
     assert stats.n_transpositions > 0
@@ -270,6 +271,7 @@ def test_stats_pickle_and_counters():
 
     blob = pickle.dumps(stats)
     s2 = pickle.loads(blob)
+    assert s2.collect_nnz
     assert s2.n_transpositions == stats.n_transpositions
     assert s2.n_column_additions_r == stats.n_column_additions_r
     assert s2.n_column_additions_v == stats.n_column_additions_v
@@ -330,8 +332,35 @@ def test_stats_pickle_and_counters():
     assert legacy.nnz_v_after == 17
 
     stats.reset()
+    assert stats.collect_nnz
     assert stats.n_transpositions == 0
     assert stats.n_column_additions() == 0
+
+
+def test_stats_can_skip_nnz_collection():
+    dcmp = grid_decomposition(seed=73)
+    stats = oin.DecompositionManipStats()
+    stats.collect_nnz = False
+
+    i = list(dcmp.dim_first)[1]
+    stats.vineyards.nnz_r_before = 101
+    stats.vineyards.nnz_r_after = 102
+    stats.vineyards.nnz_v_before = 103
+    stats.vineyards.nnz_v_after = 104
+    dcmp.transpose(i, stats)
+
+    assert stats.vineyards.n_transpositions == 1
+    assert stats.vineyards.nnz_r_before == 101
+    assert stats.vineyards.nnz_r_after == 102
+    assert stats.vineyards.nnz_v_before == 103
+    assert stats.vineyards.nnz_v_after == 104
+
+    stats.reset()
+    assert not stats.collect_nnz
+    assert stats.vineyards.n_transpositions == 0
+
+    restored = pickle.loads(pickle.dumps(stats))
+    assert not restored.collect_nnz
 
 
 def _coh_dgm_keys(dcmp, fil, max_dim=2):

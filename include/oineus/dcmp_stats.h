@@ -183,6 +183,8 @@ inline std::ostream& operator<<(std::ostream& out, const SiRUPStats& s)
 // Public collector. Passing one object to several manipulation methods keeps
 // the results separated, which is convenient for experiment tables.
 struct DecompositionManipStats {
+    bool collect_nnz{true};
+
     VineyardsStats vineyards;
     MoveSchedulesStats move_schedules;
     WarmStartsStats warm_starts;
@@ -211,7 +213,12 @@ struct DecompositionManipStats {
     std::size_t nnz_v_before{0};
     std::size_t nnz_v_after{0};
 
-    void reset() { *this = DecompositionManipStats{}; }
+    void reset()
+    {
+        const bool collect_nnz_after_reset = collect_nnz;
+        *this = DecompositionManipStats{};
+        collect_nnz = collect_nnz_after_reset;
+    }
 
     long long n_column_additions() const
     {
@@ -305,7 +312,9 @@ private:
 inline std::ostream& operator<<(std::ostream& out,
                                const DecompositionManipStats& s)
 {
-    out << "DecompositionManipStats(vineyards = " << s.vineyards;
+    out << "DecompositionManipStats(collect_nnz = "
+        << (s.collect_nnz ? "true" : "false");
+    out << ", vineyards = " << s.vineyards;
     out << ", move_schedules = " << s.move_schedules;
     out << ", warm_starts = " << s.warm_starts;
     out << ", sirup = " << s.sirup << ")";

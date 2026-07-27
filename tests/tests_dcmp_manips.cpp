@@ -212,7 +212,8 @@ TEST_CASE("transpose single adjacent pair (triangle)")
         std::iota(new_to_old.begin(), new_to_old.end(), 0);
         std::swap(new_to_old[i], new_to_old[i + 1]);
 
-        dc.transpose(i);
+        oineus::DecompositionManipStats stats;
+        dc.transpose(i, stats);
 
         REQUIRE(dc.sanity_check());
         REQUIRE(dc.d_data == permute_boundary(D, new_to_old));
@@ -237,7 +238,8 @@ TEST_CASE("transpose exhaustive adjacent pairs on grid")
         ++n_valid;
 
         Decomp dc = reduce_from_scratch(D0);
-        dc.transpose(i);
+        oineus::DecompositionManipStats stats;
+        dc.transpose(i, stats);
 
         std::vector<size_t> new_to_old(n);
         std::iota(new_to_old.begin(), new_to_old.end(), 0);
@@ -272,7 +274,7 @@ TEST_CASE("transpose_to random within-dimension permutation")
 
         Decomp dc = reduce_from_scratch(D0);
         oineus::DecompositionManipStats stats;
-        size_t n_transp = dc.transpose_to(new_to_old, &stats);
+        size_t n_transp = dc.transpose_to(new_to_old, stats);
 
         REQUIRE(dc.sanity_check());
         REQUIRE(dc.d_data == permute_boundary(D0, new_to_old));
@@ -308,13 +310,14 @@ TEST_CASE("dynamic row index stays consistent under transpositions")
 
     std::mt19937 gen(7);
     const MatrixData D0 = dc.d_data;
+    oineus::DecompositionManipStats stats;
     for(int step = 0; step < 40; ++step) {
         size_t n = dc.r_data.size();
         size_t i = gen() % (n - 1);
         // only transpose a valid (same-dimension) adjacent pair
         if (std::binary_search(dc.d_data[i + 1].begin(), dc.d_data[i + 1].end(), static_cast<Int>(i)))
             continue;
-        dc.transpose(i);
+        dc.transpose(i, stats);
         REQUIRE(ri_consistent(dc));
     }
     REQUIRE(dc.sanity_check());
@@ -353,7 +356,8 @@ TEST_CASE("move within dimension block")
 
     for(auto pr : {std::make_pair(lo, hi), std::make_pair(hi, lo)}) {
         Decomp dc = reduce_from_scratch(D0);
-        dc.move(pr.first, pr.second);
+        oineus::DecompositionManipStats stats;
+        dc.move(pr.first, pr.second, stats);
         auto p = move_perm(n, pr.first, pr.second);
         REQUIRE(dc.sanity_check());
         REQUIRE(dc.d_data == permute_boundary(D0, p));
@@ -382,7 +386,7 @@ TEST_CASE("move stress random both directions")
             size_t b = lo + gen() % (hi - lo + 1);
             if (a == b) continue;
             oineus::DecompositionManipStats stats;
-            dc.move(a, b, &stats);
+            dc.move(a, b, stats);
             REQUIRE(stats.move_schedules.n_moves == 1);
             REQUIRE(stats.vineyards.n_transpositions == 0);
             REQUIRE(dc.sanity_check());
@@ -409,7 +413,7 @@ TEST_CASE("move exhaustive same-dimension pairs use donor algorithms")
                 if (i == j) continue;
                 Decomp dc = base;
                 oineus::DecompositionManipStats stats;
-                dc.move(i, j, &stats);
+                dc.move(i, j, stats);
 
                 REQUIRE(stats.move_schedules.n_moves == 1);
                 REQUIRE(stats.vineyards.n_transpositions == 0);
@@ -437,12 +441,12 @@ TEST_CASE("move_right column additions are bounded by vineyards")
             for (size_t j = i + 1; j <= hi; ++j) {
                 Decomp moved = base;
                 oineus::DecompositionManipStats move_stats;
-                moved.move_right(i, j, &move_stats);
+                moved.move_right(i, j, move_stats);
 
                 Decomp vineyard = base;
                 oineus::DecompositionManipStats vineyard_stats;
                 for (size_t p = i; p < j; ++p)
-                    vineyard.transpose(p, &vineyard_stats);
+                    vineyard.transpose(p, vineyard_stats);
 
                 REQUIRE(move_stats.vineyards.n_transpositions == 0);
                 // Every donor reduction adds the same basis column to R and V;
@@ -484,7 +488,7 @@ TEST_CASE("apply_move_schedule random within-dimension permutation")
 
         Decomp dc = reduce_from_scratch(D0);
         oineus::DecompositionManipStats stats;
-        size_t n_moves = dc.apply_move_schedule(new_to_old, &stats);
+        size_t n_moves = dc.apply_move_schedule(new_to_old, stats);
 
         REQUIRE(dc.sanity_check());
         REQUIRE(dc.d_data == permute_boundary(D0, new_to_old));
@@ -514,7 +518,7 @@ TEST_CASE("apply_move_schedule minimal on a rotation")
     oineus::DecompositionManipStats st;
     st.n_moves = 100;
     st.n_column_additions_r = 200;
-    size_t n_moves = dc.apply_move_schedule(new_to_old, &st);
+    size_t n_moves = dc.apply_move_schedule(new_to_old, st);
 
     REQUIRE(n_moves == 1);
     REQUIRE(st.n_moves == 101);
@@ -544,7 +548,7 @@ TEST_CASE("apply_move_schedule exhaustive edge-block permutations")
 
         Decomp dc = base;
         oineus::DecompositionManipStats stats;
-        const size_t n_moves = dc.apply_move_schedule(new_to_old, &stats);
+        const size_t n_moves = dc.apply_move_schedule(new_to_old, stats);
 
         REQUIRE(n_moves
                 == expected_min_moves(new_to_old, base.dim_first,
@@ -575,7 +579,9 @@ TEST_CASE("apply_move_schedule rejects cross-dimension permutations")
     std::iota(new_to_old.begin(), new_to_old.end(), 0);
     const size_t boundary = static_cast<size_t>(dc.dim_last[0]);
     std::swap(new_to_old[boundary], new_to_old[boundary + 1]);
-    REQUIRE_THROWS_AS(dc.apply_move_schedule(new_to_old), std::runtime_error);
+    oineus::DecompositionManipStats stats;
+    REQUIRE_THROWS_AS(
+            dc.apply_move_schedule(new_to_old, stats), std::runtime_error);
 }
 
 TEST_CASE("moves reject cross-dimension endpoints")
@@ -583,8 +589,11 @@ TEST_CASE("moves reject cross-dimension endpoints")
     Decomp dc = grid_decomp(2, 1732);
     const size_t vertex = static_cast<size_t>(dc.dim_last[0]);
     const size_t edge = static_cast<size_t>(dc.dim_first[1]);
-    REQUIRE_THROWS_AS(dc.move_right(vertex, edge), std::runtime_error);
-    REQUIRE_THROWS_AS(dc.move_left(edge, vertex), std::runtime_error);
+    oineus::DecompositionManipStats stats;
+    REQUIRE_THROWS_AS(
+            dc.move_right(vertex, edge, stats), std::runtime_error);
+    REQUIRE_THROWS_AS(
+            dc.move_left(edge, vertex, stats), std::runtime_error);
 }
 
 TEST_CASE("manipulations use every requested working column representation")
@@ -596,10 +605,11 @@ TEST_CASE("manipulations use every requested working column representation")
         Decomp base = grid_decomp(3, 8675309, repr);
         REQUIRE(base.col_repr_ == repr);
         const MatrixData D0 = base.d_data;
+        oineus::DecompositionManipStats stats;
 
         const size_t vertex_lo = static_cast<size_t>(base.dim_first[0]);
         Decomp vineyard = base;
-        vineyard.transpose(vertex_lo);
+        vineyard.transpose(vertex_lo, stats);
         REQUIRE(vineyard.is_reduced_consistent());
         REQUIRE(ri_consistent(vineyard));
         REQUIRE(pairing(vineyard)
@@ -610,7 +620,7 @@ TEST_CASE("manipulations use every requested working column representation")
         for (auto endpoints: {std::make_pair(edge_lo, edge_hi),
                               std::make_pair(edge_hi, edge_lo)}) {
             Decomp moved = base;
-            moved.move(endpoints.first, endpoints.second);
+            moved.move(endpoints.first, endpoints.second, stats);
             REQUIRE(moved.is_reduced_consistent());
             REQUIRE(ri_consistent(moved));
             REQUIRE(pivots_consistent(moved));
@@ -627,7 +637,7 @@ TEST_CASE("manipulations use every requested working column representation")
         }
 
         Decomp scheduled = base;
-        scheduled.apply_move_schedule(new_to_old);
+        scheduled.apply_move_schedule(new_to_old, stats);
         REQUIRE(scheduled.is_reduced_consistent());
         REQUIRE(ri_consistent(scheduled));
         REQUIRE(pivots_consistent(scheduled));
@@ -638,7 +648,7 @@ TEST_CASE("manipulations use every requested working column representation")
         for (bool use_clearing: {false, true}) {
             Decomp warm = base;
             warm.update_with_permutation_impl_(new_to_old, use_clearing, true,
-                                               nullptr);
+                                               stats.warm_starts);
             REQUIRE(warm.is_reduced_consistent());
             REQUIRE(is_unit_upper_triangular(warm.v_data));
             REQUIRE(warm.d_data == permute_boundary(D0, new_to_old));
@@ -670,7 +680,7 @@ TEST_CASE("Algorithm 3 no-triangularization ablation preserves D V equals R")
         Decomp dc = reduce_from_scratch(D0);
         oineus::DecompositionManipStats stats;
         dc.update_with_permutation_impl_(
-                new_to_old, false, false, &stats.warm_starts);
+                new_to_old, false, false, stats.warm_starts);
 
         REQUIRE(dc.is_reduced_consistent());
         saw_nontriangular_v = saw_nontriangular_v
@@ -692,7 +702,7 @@ TEST_CASE("update_with_permutation identity is a no-op reduction")
 
     Decomp dc = reduce_from_scratch(D0);
     oineus::DecompositionManipStats stats;
-    dc.update_with_permutation(identity, &stats);
+    dc.update_with_permutation(identity, stats);
 
     REQUIRE(dc.is_reduced_consistent());
     REQUIRE(is_unit_upper_triangular(dc.v_data));
@@ -724,13 +734,14 @@ TEST_CASE("update_with_permutation experiment switch guarantees")
             const MatrixData d_before = dc.d_data;
             const MatrixData r_before = dc.r_data;
             const MatrixData v_before = dc.v_data;
+            oineus::WarmStartsStats stats;
 
             if (use_clearing and not ensure_v_triangular) {
                 dc.make_dynamic();
                 REQUIRE_THROWS_AS(
                         dc.update_with_permutation_impl_(
                                 new_to_old, use_clearing,
-                                ensure_v_triangular, nullptr),
+                                ensure_v_triangular, stats),
                         std::runtime_error);
                 REQUIRE(dc.d_data == d_before);
                 REQUIRE(dc.r_data == r_before);
@@ -740,7 +751,7 @@ TEST_CASE("update_with_permutation experiment switch guarantees")
             }
 
             dc.update_with_permutation_impl_(
-                    new_to_old, use_clearing, ensure_v_triangular, nullptr);
+                    new_to_old, use_clearing, ensure_v_triangular, stats);
             REQUIRE(dc.is_reduced_consistent());
             REQUIRE(dc.d_data == permute_boundary(D0, new_to_old));
             REQUIRE(is_unit_upper_triangular(dc.v_data)
@@ -776,8 +787,10 @@ TEST_CASE("public Algorithm 3 rejects incompatible experiment switches")
     }
 
     dc.make_dynamic();
+    oineus::DecompositionManipStats stats;
     REQUIRE_THROWS_AS(
-            dc.update_with_permutation(new_to_old), std::runtime_error);
+            dc.update_with_permutation(new_to_old, stats),
+            std::runtime_error);
     REQUIRE(dc.d_data == d_before);
     REQUIRE(dc.r_data == r_before);
     REQUIRE(dc.v_data == v_before);
@@ -789,6 +802,7 @@ TEST_CASE("retriangularized Algorithm 3 survives repeated warm starts")
     for(bool use_clearing : {false, true}) {
         Decomp dc = grid_decomp(5, use_clearing ? 5150 : 5151);
         std::mt19937 gen(use_clearing ? 6160 : 6161);
+        oineus::WarmStartsStats stats;
 
         for(size_t step = 0; step < 5; ++step) {
             const MatrixData d_before = dc.d_data;
@@ -802,7 +816,7 @@ TEST_CASE("retriangularized Algorithm 3 survives repeated warm starts")
             }
 
             dc.update_with_permutation_impl_(
-                    new_to_old, use_clearing, true, nullptr);
+                    new_to_old, use_clearing, true, stats);
 
             REQUIRE(dc.is_reduced_consistent());
             REQUIRE(is_unit_upper_triangular(dc.v_data));
@@ -897,7 +911,7 @@ TEST_CASE("update_with_edits delete top cells without survivor reorder")
 
         Decomp dc = reduce_from_scratch(D0);
         oineus::DecompositionManipStats st;
-        dc.update_with_edits(new_to_old, newB, ndf, ndl, &st);
+        dc.update_with_edits(new_to_old, newB, ndf, ndl, st);
 
         REQUIRE(dc.r_data.size() == new_to_old.size());
         REQUIRE(dc.sanity_check());
@@ -939,7 +953,9 @@ TEST_CASE("update_with_edits does not silently triangularize")
     derive_dims(dims, ndf, ndl);
 
     dc.make_dynamic();
-    REQUIRE_THROWS_AS(dc.update_with_edits(new_to_old, newB, ndf, ndl),
+    oineus::DecompositionManipStats stats;
+    REQUIRE_THROWS_AS(dc.update_with_edits(
+                              new_to_old, newB, ndf, ndl, stats),
                       std::runtime_error);
     REQUIRE(dc.d_data == d_before);
     REQUIRE(dc.r_data == r_before);
@@ -983,7 +999,7 @@ TEST_CASE("update_with_edits insert cells at end")
         CAPTURE(oineus::to_string(repr));
         Decomp dc = reduce_from_scratch(D0, repr);
         oineus::DecompositionManipStats st;
-        dc.update_with_edits(new_to_old, newB, ndf, ndl, &st);
+        dc.update_with_edits(new_to_old, newB, ndf, ndl, st);
 
         REQUIRE(dc.r_data.size() == n_old + 2);
         REQUIRE(dc.sanity_check());
@@ -1025,7 +1041,7 @@ TEST_CASE("update_with_edits combined delete reorder insert")
 
     Decomp dc = reduce_from_scratch(D0);
     oineus::DecompositionManipStats st;
-    dc.update_with_edits(new_to_old, newB, ndf, ndl, &st);
+    dc.update_with_edits(new_to_old, newB, ndf, ndl, st);
 
     REQUIRE(dc.r_data.size() == new_to_old.size());
     REQUIRE(dc.sanity_check());

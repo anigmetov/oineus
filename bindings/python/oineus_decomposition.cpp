@@ -316,6 +316,7 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
 {
     using oin_real = Real;
     using Decomposition = oin::VRUDecomposition<oin_int>;
+    using Stats = oin::DecompositionManipStats;
     using DecompositionStateTuple = std::tuple<decltype(Decomposition::d_data),
                                                decltype(Decomposition::r_data),
                                                decltype(Decomposition::v_data),
@@ -463,37 +464,94 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
                     "subsequent manipulations cost O(changed support); optional, built on "
                     "first use otherwise. Dropped by reduce().")
             .def("is_dynamic", &Decomposition::is_dynamic)
-            .def("transpose", &Decomposition::transpose,
+            .def("transpose",
+                    [](Decomposition& self, size_t i, Stats* stats,
+                       const oin::ReductionParams& params) {
+                        Stats placeholder_stats;
+                        placeholder_stats.collect_nnz = false;
+                        self.transpose(
+                                i, stats ? *stats : placeholder_stats, params);
+                    },
                     nb::arg("i"), nb::arg("stats").none() = nullptr,
                     nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "Vineyards: transpose adjacent filtration positions i and i+1.")
-            .def("transpose_to", &Decomposition::transpose_to,
+            .def("transpose_to",
+                    [](Decomposition& self,
+                       const std::vector<size_t>& new_to_old, Stats* stats,
+                       const oin::ReductionParams& params) {
+                        Stats placeholder_stats;
+                        placeholder_stats.collect_nnz = false;
+                        return self.transpose_to(
+                                new_to_old,
+                                stats ? *stats : placeholder_stats, params);
+                    },
                     nb::arg("new_to_old"), nb::arg("stats").none() = nullptr,
                     nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "Vineyards: realize a target order as adjacent transpositions; returns the count.")
-            .def("move", &Decomposition::move,
+            .def("move",
+                    [](Decomposition& self, size_t i, size_t j, Stats* stats,
+                       const oin::ReductionParams& params) {
+                        Stats placeholder_stats;
+                        placeholder_stats.collect_nnz = false;
+                        self.move(i, j, stats ? *stats : placeholder_stats,
+                                  params);
+                    },
                     nb::arg("i"), nb::arg("j"), nb::arg("stats").none() = nullptr,
                     nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "Move the cell at position i to position j.")
-            .def("move_right", &Decomposition::move_right,
+            .def("move_right",
+                    [](Decomposition& self, size_t i, size_t j, Stats* stats,
+                       const oin::ReductionParams& params) {
+                        Stats placeholder_stats;
+                        placeholder_stats.collect_nnz = false;
+                        self.move_right(
+                                i, j, stats ? *stats : placeholder_stats,
+                                params);
+                    },
                     nb::arg("i"), nb::arg("j"), nb::arg("stats").none() = nullptr,
                     nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
-            .def("move_left", &Decomposition::move_left,
+            .def("move_left",
+                    [](Decomposition& self, size_t i, size_t j, Stats* stats,
+                       const oin::ReductionParams& params) {
+                        Stats placeholder_stats;
+                        placeholder_stats.collect_nnz = false;
+                        self.move_left(
+                                i, j, stats ? *stats : placeholder_stats,
+                                params);
+                    },
                     nb::arg("i"), nb::arg("j"), nb::arg("stats").none() = nullptr,
                     nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
-            .def("apply_move_schedule", &Decomposition::apply_move_schedule,
+            .def("apply_move_schedule",
+                    [](Decomposition& self,
+                       const std::vector<size_t>& new_to_old, Stats* stats,
+                       const oin::ReductionParams& params) {
+                        Stats placeholder_stats;
+                        placeholder_stats.collect_nnz = false;
+                        return self.apply_move_schedule(
+                                new_to_old,
+                                stats ? *stats : placeholder_stats, params);
+                    },
                     nb::arg("new_to_old"), nb::arg("stats").none() = nullptr,
                     nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "Move schedule: realize a target order as a sequence of moves; returns the move count. "
                     "params.move_schedules selects the cost heuristic, working-column "
                     "representation, and row-index transpose strategy.")
-            .def("update_with_permutation", &Decomposition::update_with_permutation,
+            .def("update_with_permutation",
+                    [](Decomposition& self,
+                       const std::vector<size_t>& new_to_old, Stats* stats,
+                       const oin::ReductionParams& params) {
+                        Stats placeholder_stats;
+                        placeholder_stats.collect_nnz = false;
+                        self.update_with_permutation(
+                                new_to_old,
+                                stats ? *stats : placeholder_stats, params);
+                    },
                     nb::arg("new_to_old"), nb::arg("stats").none() = nullptr,
                     nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
@@ -501,7 +559,20 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
                     "params.warm_starts selects clearing, V triangularization, and "
                     "the working-column representation. Incompatible combinations "
                     "raise before mutation.")
-            .def("update_with_edits", &Decomposition::update_with_edits,
+            .def("update_with_edits",
+                    [](Decomposition& self,
+                       const std::vector<long long>& new_to_old,
+                       const Decomposition::MatrixData& new_boundary,
+                       const std::vector<oin_int>& new_dim_first,
+                       const std::vector<oin_int>& new_dim_last, Stats* stats,
+                       const oin::ReductionParams& params) {
+                        Stats placeholder_stats;
+                        placeholder_stats.collect_nnz = false;
+                        self.update_with_edits(
+                                new_to_old, new_boundary, new_dim_first,
+                                new_dim_last,
+                                stats ? *stats : placeholder_stats, params);
+                    },
                     nb::arg("new_to_old"), nb::arg("new_boundary"),
                     nb::arg("new_dim_first"), nb::arg("new_dim_last"),
                     nb::arg("stats").none() = nullptr,
@@ -511,7 +582,18 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
                     "and reorder. An unsafe non-triangular survivor reorder raises "
                     "instead of silently enabling triangularization; controls are in "
                     "params.warm_starts.")
-            .def("remove_simplices", &Decomposition::remove_simplices,
+            .def("remove_simplices",
+                    [](Decomposition& self,
+                       const std::vector<size_t>& cells_to_remove,
+                       Stats* stats, int n_threads,
+                       const oin::ReductionParams& params) {
+                        Stats placeholder_stats;
+                        placeholder_stats.collect_nnz = false;
+                        self.remove_simplices(
+                                cells_to_remove,
+                                stats ? *stats : placeholder_stats, n_threads,
+                                params);
+                    },
                     nb::arg("cells_to_remove"), nb::arg("stats").none() = nullptr, nb::arg("n_threads") = 1,
                     nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),

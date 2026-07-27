@@ -1615,8 +1615,9 @@ namespace oineus {
         // pairing because V is not filtration-compatible. Each method can
         // override the working representation recorded by the preceding
         // reduce() through its nested ReductionParams section.
-        // u_data_t is invalidated. The optional stats pointer accumulates
-        // per-phase wall-clock and column-operation counts.
+        // u_data_t is invalidated. Stats accumulate per-phase wall-clock and
+        // column-operation counts; collect_nnz controls the full-matrix
+        // before/after nonzero scans.
         //
         // Permutations are given as `new_to_old` vectors: new_to_old[k] is the
         // old matrix index now occupying position k.
@@ -1636,26 +1637,26 @@ namespace oineus {
         // transposable (neither a face of the other); this holds whenever
         // they have equal dimension, which is the only case transpose_to /
         // apply_move_schedule ever generate.
-        void transpose(size_t i, DecompositionManipStats* stats = nullptr,
+        void transpose(size_t i, DecompositionManipStats& stats,
                        const ReductionParams& params = ReductionParams{});
 
         // Realize target order `new_to_old` as a sequence of adjacent
         // transpositions (per-dimension). Returns the number performed.
         size_t transpose_to(const std::vector<size_t>& new_to_old,
-                            DecompositionManipStats* stats = nullptr,
+                            DecompositionManipStats& stats,
                             const ReductionParams& params = ReductionParams{});
 
         // Moves (Busaryev; Piekenbrock-Perea 2.4): move the cell at position i
         // to position j (R = DV is invalid mid-call, valid on return).
         void move(size_t i, size_t j,
-                  DecompositionManipStats* stats = nullptr,
+                  DecompositionManipStats& stats,
                   const ReductionParams& params = ReductionParams{});
         void move_right(size_t i, size_t j,
-                        DecompositionManipStats* stats = nullptr,
+                        DecompositionManipStats& stats,
                         const ReductionParams& params
                         = ReductionParams{}); // i < j
         void move_left(size_t i, size_t j,
-                       DecompositionManipStats* stats = nullptr,
+                       DecompositionManipStats& stats,
                        const ReductionParams& params
                        = ReductionParams{}); // i > j
 
@@ -1664,7 +1665,7 @@ namespace oineus {
         // the paper's greedy Spearman-footrule heuristic; AscendingTarget is
         // the cardinality-only ablation. Returns #moves.
         size_t apply_move_schedule(const std::vector<size_t>& new_to_old,
-                                   DecompositionManipStats* stats = nullptr,
+                                   DecompositionManipStats& stats,
                                    const ReductionParams& params
                                    = ReductionParams{});
 
@@ -1677,7 +1678,7 @@ namespace oineus {
         // upper-triangular V as that certificate and throws before mutation
         // when the requested combination would violate it.
         void update_with_permutation(const std::vector<size_t>& new_to_old,
-                                     DecompositionManipStats* stats = nullptr,
+                                     DecompositionManipStats& stats,
                                      const ReductionParams& params
                                      = ReductionParams{});
 
@@ -1702,7 +1703,7 @@ namespace oineus {
                                const MatrixData& new_boundary,
                                const std::vector<Int>& new_dim_first,
                                const std::vector<Int>& new_dim_last,
-                               DecompositionManipStats* stats = nullptr,
+                               DecompositionManipStats& stats,
                                const ReductionParams& params
                                = ReductionParams{});
 
@@ -1723,7 +1724,7 @@ namespace oineus {
         // matching Filtration::subfiltration over the survivors. Homology only
         // (throws on dualize). Provably minimal in column additions.
         void remove_simplices(const std::vector<size_t>& cells_to_remove,
-                              DecompositionManipStats* stats = nullptr,
+                              DecompositionManipStats& stats,
                               int n_threads = 1,
                               const ReductionParams& params
                               = ReductionParams{});
@@ -1752,19 +1753,19 @@ namespace oineus {
 
         // Internal manipulation entry points share one pair of working columns
         // across a whole vineyard or move schedule.
-        void transpose_impl_(size_t i, VineyardsStats* stats,
+        void transpose_impl_(size_t i, VineyardsStats& stats,
                              int n_threads,
                              MatrixTransposeStrategy transpose_strategy,
                              detail::ManipulationWorkspace<Int>& workspace);
-        void move_impl_(size_t i, size_t j, MoveSchedulesStats* stats,
+        void move_impl_(size_t i, size_t j, MoveSchedulesStats& stats,
                         int n_threads,
                         MatrixTransposeStrategy transpose_strategy,
                         detail::ManipulationWorkspace<Int>& workspace);
         void move_right_impl_(size_t i, size_t j,
-                              MoveSchedulesStats* stats, int n_threads,
+                              MoveSchedulesStats& stats, int n_threads,
                               MatrixTransposeStrategy transpose_strategy,
                               detail::ManipulationWorkspace<Int>& workspace);
-        void move_left_impl_(size_t i, size_t j, MoveSchedulesStats* stats,
+        void move_left_impl_(size_t i, size_t j, MoveSchedulesStats& stats,
                              int n_threads,
                              MatrixTransposeStrategy transpose_strategy,
                              detail::ManipulationWorkspace<Int>& workspace);
@@ -1773,7 +1774,7 @@ namespace oineus {
         // survivor-to-front phase of the general update.
         void update_with_permutation_impl_(
                 const std::vector<size_t>& new_to_old, bool use_clearing,
-                bool ensure_V_triangular, WarmStartsStats* stats,
+                bool ensure_V_triangular, WarmStartsStats& stats,
                 ColumnRepr column_repr = ColumnRepr::BitTree);
 
         // Final warm reduction of R, mirroring operations into V. This
@@ -3028,34 +3029,33 @@ namespace oineus {
     // ===================================================================
 
     template<class Int> void
-    VRUDecomposition<Int>::transpose(size_t i, DecompositionManipStats* stats,
+    VRUDecomposition<Int>::transpose(size_t i, DecompositionManipStats& stats,
                                      const ReductionParams& params)
     {
         Timer total_timer;
         check_manip_preconditions_("transpose");
-        auto* method_stats = stats ? &stats->vineyards : nullptr;
         const ColumnRepr column_repr
                 = params.vineyards.col_repr.value_or(col_repr_);
-        if (method_stats) {
-            method_stats->column_repr = column_repr;
-            method_stats->transpose_strategy
-                    = params.vineyards.transpose_strategy;
-            method_stats->nnz_r_before = matrix_nnz_(r_data);
-            method_stats->nnz_v_before = matrix_nnz_(v_data);
+        stats.vineyards.column_repr = column_repr;
+        stats.vineyards.transpose_strategy
+                = params.vineyards.transpose_strategy;
+        if (stats.collect_nnz) {
+            stats.vineyards.nnz_r_before = matrix_nnz_(r_data);
+            stats.vineyards.nnz_v_before = matrix_nnz_(v_data);
         }
         detail::ManipulationWorkspace<Int> workspace(column_repr, n_rows);
-        transpose_impl_(i, method_stats, params.n_threads,
+        transpose_impl_(i, stats.vineyards, params.n_threads,
                         params.vineyards.transpose_strategy, workspace);
-        if (method_stats) {
-            method_stats->nnz_r_after = matrix_nnz_(r_data);
-            method_stats->nnz_v_after = matrix_nnz_(v_data);
-            method_stats->elapsed_total += total_timer.elapsed();
-            stats->refresh_legacy(*method_stats);
+        if (stats.collect_nnz) {
+            stats.vineyards.nnz_r_after = matrix_nnz_(r_data);
+            stats.vineyards.nnz_v_after = matrix_nnz_(v_data);
         }
+        stats.vineyards.elapsed_total += total_timer.elapsed();
+        stats.refresh_legacy(stats.vineyards);
     }
 
     template<class Int> void VRUDecomposition<Int>::transpose_impl_(
-            size_t i, VineyardsStats* stats, int n_threads,
+            size_t i, VineyardsStats& stats, int n_threads,
             MatrixTransposeStrategy transpose_strategy,
             detail::ManipulationWorkspace<Int>& workspace)
     {
@@ -3080,9 +3080,9 @@ namespace oineus {
         ensure_dynamic_(
                 n_threads,
                 transpose_strategy); // localizes conjugation to the cells' stars
-        if (stats and builds_row_indices) {
-            stats->elapsed_row_index_build += row_index_timer.elapsed();
-            ++stats->n_row_index_builds;
+        if (builds_row_indices) {
+            stats.elapsed_row_index_build += row_index_timer.elapsed();
+            ++stats.n_row_index_builds;
         }
 
         Timer timer;
@@ -3205,22 +3205,20 @@ namespace oineus {
         if (not u_data_t.empty()) u_data_t.clear();
         for (auto& kv: is_elz_in_dim_) kv.second = false;
 
-        if (stats) {
-            stats->n_transpositions += 1;
-            stats->n_column_additions_r += n_add_r;
-            stats->n_column_additions_v += n_add_v;
-            stats->n_queries += n_queries;
-            // localized: columns actually visited (stars of rows i, i+1)
-            stats->n_columns_scanned += static_cast<long long>(
-                    cand.size() + ri_v_[i].size() + ri_v_[i + 1].size()
-                    + ri_d_[i].size() + ri_d_[i + 1].size());
-            stats->elapsed_transpose += timer.elapsed();
-        }
+        stats.n_transpositions += 1;
+        stats.n_column_additions_r += n_add_r;
+        stats.n_column_additions_v += n_add_v;
+        stats.n_queries += n_queries;
+        // localized: columns actually visited (stars of rows i, i+1)
+        stats.n_columns_scanned += static_cast<long long>(
+                cand.size() + ri_v_[i].size() + ri_v_[i + 1].size()
+                + ri_d_[i].size() + ri_d_[i + 1].size());
+        stats.elapsed_transpose += timer.elapsed();
     }
 
     template<class Int> size_t
     VRUDecomposition<Int>::transpose_to(const std::vector<size_t>& new_to_old,
-                                        DecompositionManipStats* stats,
+                                        DecompositionManipStats& stats,
                                         const ReductionParams& params)
     {
         Timer total_timer;
@@ -3228,15 +3226,14 @@ namespace oineus {
         const size_t n = r_data.size();
         validate_permutation_(new_to_old, n, "transpose_to");
 
-        auto* method_stats = stats ? &stats->vineyards : nullptr;
         const ColumnRepr column_repr
                 = params.vineyards.col_repr.value_or(col_repr_);
-        if (method_stats) {
-            method_stats->column_repr = column_repr;
-            method_stats->transpose_strategy
-                    = params.vineyards.transpose_strategy;
-            method_stats->nnz_r_before = matrix_nnz_(r_data);
-            method_stats->nnz_v_before = matrix_nnz_(v_data);
+        stats.vineyards.column_repr = column_repr;
+        stats.vineyards.transpose_strategy
+                = params.vineyards.transpose_strategy;
+        if (stats.collect_nnz) {
+            stats.vineyards.nnz_r_before = matrix_nnz_(r_data);
+            stats.vineyards.nnz_v_before = matrix_nnz_(v_data);
         }
         // key[p] = target position of the cell currently at position p.
         // Initially position p holds old cell p, whose target is old_to_new[p].
@@ -3253,7 +3250,7 @@ namespace oineus {
             changed = false;
             for (size_t p = 0; p + 1 < n; ++p) {
                 if (key[p] > key[p + 1]) {
-                    transpose_impl_(p, method_stats, params.n_threads,
+                    transpose_impl_(p, stats.vineyards, params.n_threads,
                                     params.vineyards.transpose_strategy,
                                     workspace);
                     std::swap(key[p], key[p + 1]);
@@ -3263,12 +3260,12 @@ namespace oineus {
             }
         }
 
-        if (method_stats) {
-            method_stats->nnz_r_after = matrix_nnz_(r_data);
-            method_stats->nnz_v_after = matrix_nnz_(v_data);
-            method_stats->elapsed_total += total_timer.elapsed();
-            stats->refresh_legacy(*method_stats);
+        if (stats.collect_nnz) {
+            stats.vineyards.nnz_r_after = matrix_nnz_(r_data);
+            stats.vineyards.nnz_v_after = matrix_nnz_(v_data);
         }
+        stats.vineyards.elapsed_total += total_timer.elapsed();
+        stats.refresh_legacy(stats.vineyards);
         return count;
     }
 
@@ -3281,37 +3278,36 @@ namespace oineus {
 
     template<class Int>
     void VRUDecomposition<Int>::move_right(size_t i, size_t j,
-                                           DecompositionManipStats* stats,
+                                           DecompositionManipStats& stats,
                                            const ReductionParams& params)
     {
         Timer total_timer;
         check_manip_preconditions_("move_right");
-        auto* method_stats = stats ? &stats->move_schedules : nullptr;
         const ColumnRepr column_repr
                 = params.move_schedules.col_repr.value_or(col_repr_);
-        if (method_stats) {
-            method_stats->column_repr = column_repr;
-            method_stats->transpose_strategy
-                    = params.move_schedules.transpose_strategy;
-            method_stats->nnz_r_before = matrix_nnz_(r_data);
-            method_stats->nnz_v_before = matrix_nnz_(v_data);
+        stats.move_schedules.column_repr = column_repr;
+        stats.move_schedules.transpose_strategy
+                = params.move_schedules.transpose_strategy;
+        if (stats.collect_nnz) {
+            stats.move_schedules.nnz_r_before = matrix_nnz_(r_data);
+            stats.move_schedules.nnz_v_before = matrix_nnz_(v_data);
         }
         if (i != j) {
             detail::ManipulationWorkspace<Int> workspace(column_repr, n_rows);
-            move_right_impl_(i, j, method_stats, params.n_threads,
+            move_right_impl_(i, j, stats.move_schedules, params.n_threads,
                              params.move_schedules.transpose_strategy,
                              workspace);
         }
-        if (method_stats) {
-            method_stats->nnz_r_after = matrix_nnz_(r_data);
-            method_stats->nnz_v_after = matrix_nnz_(v_data);
-            method_stats->elapsed_total += total_timer.elapsed();
-            stats->refresh_legacy(*method_stats);
+        if (stats.collect_nnz) {
+            stats.move_schedules.nnz_r_after = matrix_nnz_(r_data);
+            stats.move_schedules.nnz_v_after = matrix_nnz_(v_data);
         }
+        stats.move_schedules.elapsed_total += total_timer.elapsed();
+        stats.refresh_legacy(stats.move_schedules);
     }
 
     template<class Int> void VRUDecomposition<Int>::move_right_impl_(
-            size_t i, size_t j, MoveSchedulesStats* stats, int n_threads,
+            size_t i, size_t j, MoveSchedulesStats& stats, int n_threads,
             MatrixTransposeStrategy transpose_strategy,
             detail::ManipulationWorkspace<Int>& workspace)
     {
@@ -3339,21 +3335,18 @@ namespace oineus {
             // realizes one move as fully maintained adjacent transpositions.
             VineyardsStats vineyard_stats;
             for (size_t p = i; p < j; ++p)
-                transpose_impl_(p, stats ? &vineyard_stats : nullptr,
-                                n_threads, transpose_strategy, workspace);
-            if (stats) {
-                stats->n_column_additions_r
-                        += vineyard_stats.n_column_additions_r;
-                stats->n_column_additions_v
-                        += vineyard_stats.n_column_additions_v;
-                stats->n_queries += vineyard_stats.n_queries;
-                stats->n_columns_scanned
-                        += vineyard_stats.n_columns_scanned;
-                stats->elapsed_row_index_build
-                        += vineyard_stats.elapsed_row_index_build;
-                stats->elapsed_move += vineyard_stats.elapsed_transpose;
-            }
-            if (stats) stats->n_moves += 1;
+                transpose_impl_(p, vineyard_stats, n_threads,
+                                transpose_strategy, workspace);
+            stats.n_column_additions_r
+                    += vineyard_stats.n_column_additions_r;
+            stats.n_column_additions_v
+                    += vineyard_stats.n_column_additions_v;
+            stats.n_queries += vineyard_stats.n_queries;
+            stats.n_columns_scanned += vineyard_stats.n_columns_scanned;
+            stats.elapsed_row_index_build
+                    += vineyard_stats.elapsed_row_index_build;
+            stats.elapsed_move += vineyard_stats.elapsed_transpose;
+            stats.n_moves += 1;
             return;
         }
 
@@ -3362,9 +3355,9 @@ namespace oineus {
                   or dynamic_transpose_strategy_ != transpose_strategy;
         Timer row_index_timer;
         ensure_dynamic_(n_threads, transpose_strategy);
-        if (stats and builds_row_indices) {
-            stats->elapsed_row_index_build += row_index_timer.elapsed();
-            ++stats->n_row_index_builds;
+        if (builds_row_indices) {
+            stats.elapsed_row_index_build += row_index_timer.elapsed();
+            ++stats.n_row_index_builds;
         }
         Timer timer;
         long long n_add_r = 0, n_add_v = 0, n_queries = 0, n_scanned = 0;
@@ -3479,7 +3472,7 @@ namespace oineus {
                 move_row_indexed_(v_data, ri_v_, i, j));
         n_scanned += static_cast<long long>(
                 move_row_indexed_(d_data, ri_d_, i, j));
-        if (stats) stats->elapsed_permute += perm_timer.elapsed();
+        stats.elapsed_permute += perm_timer.elapsed();
 
         // The saved donor becomes column j after applying the same row move.
         auto relabel_donor = [&](IntSparseColumn& col) {
@@ -3516,49 +3509,46 @@ namespace oineus {
         if (not u_data_t.empty()) u_data_t.clear();
         for (auto& kv: is_elz_in_dim_) kv.second = false;
 
-        if (stats) {
-            stats->n_moves += 1;
-            stats->n_column_additions_r += n_add_r;
-            stats->n_column_additions_v += n_add_v;
-            stats->n_queries += n_queries;
-            stats->n_columns_scanned += n_scanned;
-            stats->elapsed_move += timer.elapsed();
-        }
+        stats.n_moves += 1;
+        stats.n_column_additions_r += n_add_r;
+        stats.n_column_additions_v += n_add_v;
+        stats.n_queries += n_queries;
+        stats.n_columns_scanned += n_scanned;
+        stats.elapsed_move += timer.elapsed();
     }
 
     template<class Int>
     void VRUDecomposition<Int>::move_left(size_t i, size_t j,
-                                          DecompositionManipStats* stats,
+                                          DecompositionManipStats& stats,
                                           const ReductionParams& params)
     {
         Timer total_timer;
         check_manip_preconditions_("move_left");
-        auto* method_stats = stats ? &stats->move_schedules : nullptr;
         const ColumnRepr column_repr
                 = params.move_schedules.col_repr.value_or(col_repr_);
-        if (method_stats) {
-            method_stats->column_repr = column_repr;
-            method_stats->transpose_strategy
-                    = params.move_schedules.transpose_strategy;
-            method_stats->nnz_r_before = matrix_nnz_(r_data);
-            method_stats->nnz_v_before = matrix_nnz_(v_data);
+        stats.move_schedules.column_repr = column_repr;
+        stats.move_schedules.transpose_strategy
+                = params.move_schedules.transpose_strategy;
+        if (stats.collect_nnz) {
+            stats.move_schedules.nnz_r_before = matrix_nnz_(r_data);
+            stats.move_schedules.nnz_v_before = matrix_nnz_(v_data);
         }
         if (i != j) {
             detail::ManipulationWorkspace<Int> workspace(column_repr, n_rows);
-            move_left_impl_(i, j, method_stats, params.n_threads,
+            move_left_impl_(i, j, stats.move_schedules, params.n_threads,
                             params.move_schedules.transpose_strategy,
                             workspace);
         }
-        if (method_stats) {
-            method_stats->nnz_r_after = matrix_nnz_(r_data);
-            method_stats->nnz_v_after = matrix_nnz_(v_data);
-            method_stats->elapsed_total += total_timer.elapsed();
-            stats->refresh_legacy(*method_stats);
+        if (stats.collect_nnz) {
+            stats.move_schedules.nnz_r_after = matrix_nnz_(r_data);
+            stats.move_schedules.nnz_v_after = matrix_nnz_(v_data);
         }
+        stats.move_schedules.elapsed_total += total_timer.elapsed();
+        stats.refresh_legacy(stats.move_schedules);
     }
 
     template<class Int> void VRUDecomposition<Int>::move_left_impl_(
-            size_t i, size_t j, MoveSchedulesStats* stats, int n_threads,
+            size_t i, size_t j, MoveSchedulesStats& stats, int n_threads,
             MatrixTransposeStrategy transpose_strategy,
             detail::ManipulationWorkspace<Int>& workspace)
     {
@@ -3586,21 +3576,18 @@ namespace oineus {
             // realizes one move as fully maintained adjacent transpositions.
             VineyardsStats vineyard_stats;
             for (size_t p = i; p > j; --p)
-                transpose_impl_(p - 1, stats ? &vineyard_stats : nullptr,
-                                n_threads, transpose_strategy, workspace);
-            if (stats) {
-                stats->n_column_additions_r
-                        += vineyard_stats.n_column_additions_r;
-                stats->n_column_additions_v
-                        += vineyard_stats.n_column_additions_v;
-                stats->n_queries += vineyard_stats.n_queries;
-                stats->n_columns_scanned
-                        += vineyard_stats.n_columns_scanned;
-                stats->elapsed_row_index_build
-                        += vineyard_stats.elapsed_row_index_build;
-                stats->elapsed_move += vineyard_stats.elapsed_transpose;
-            }
-            if (stats) stats->n_moves += 1;
+                transpose_impl_(p - 1, vineyard_stats, n_threads,
+                                transpose_strategy, workspace);
+            stats.n_column_additions_r
+                    += vineyard_stats.n_column_additions_r;
+            stats.n_column_additions_v
+                    += vineyard_stats.n_column_additions_v;
+            stats.n_queries += vineyard_stats.n_queries;
+            stats.n_columns_scanned += vineyard_stats.n_columns_scanned;
+            stats.elapsed_row_index_build
+                    += vineyard_stats.elapsed_row_index_build;
+            stats.elapsed_move += vineyard_stats.elapsed_transpose;
+            stats.n_moves += 1;
             return;
         }
 
@@ -3609,9 +3596,9 @@ namespace oineus {
                   or dynamic_transpose_strategy_ != transpose_strategy;
         Timer row_index_timer;
         ensure_dynamic_(n_threads, transpose_strategy);
-        if (stats and builds_row_indices) {
-            stats->elapsed_row_index_build += row_index_timer.elapsed();
-            ++stats->n_row_index_builds;
+        if (builds_row_indices) {
+            stats.elapsed_row_index_build += row_index_timer.elapsed();
+            ++stats.n_row_index_builds;
         }
         Timer timer;
         long long n_add_r = 0, n_add_v = 0, n_queries = 0, n_scanned = 0;
@@ -3695,7 +3682,7 @@ namespace oineus {
                 move_row_indexed_(v_data, ri_v_, i, j));
         n_scanned += static_cast<long long>(
                 move_row_indexed_(d_data, ri_d_, i, j));
-        if (stats) stats->elapsed_permute += perm_timer.elapsed();
+        stats.elapsed_permute += perm_timer.elapsed();
 
         // RestoreLeft repeatedly cancels the maximal duplicate low, always
         // adding the earlier column into the later one so V stays upper
@@ -3792,48 +3779,45 @@ namespace oineus {
         if (not u_data_t.empty()) u_data_t.clear();
         for (auto& kv: is_elz_in_dim_) kv.second = false;
 
-        if (stats) {
-            stats->n_moves += 1;
-            stats->n_column_additions_r += n_add_r;
-            stats->n_column_additions_v += n_add_v;
-            stats->n_queries += n_queries;
-            stats->n_columns_scanned += n_scanned;
-            stats->elapsed_move += timer.elapsed();
-        }
+        stats.n_moves += 1;
+        stats.n_column_additions_r += n_add_r;
+        stats.n_column_additions_v += n_add_v;
+        stats.n_queries += n_queries;
+        stats.n_columns_scanned += n_scanned;
+        stats.elapsed_move += timer.elapsed();
     }
 
     template<class Int>
     void VRUDecomposition<Int>::move(size_t i, size_t j,
-                                     DecompositionManipStats* stats,
+                                     DecompositionManipStats& stats,
                                      const ReductionParams& params)
     {
         Timer total_timer;
         check_manip_preconditions_("move");
-        auto* method_stats = stats ? &stats->move_schedules : nullptr;
         const ColumnRepr column_repr
                 = params.move_schedules.col_repr.value_or(col_repr_);
-        if (method_stats) {
-            method_stats->column_repr = column_repr;
-            method_stats->transpose_strategy
-                    = params.move_schedules.transpose_strategy;
-            method_stats->nnz_r_before = matrix_nnz_(r_data);
-            method_stats->nnz_v_before = matrix_nnz_(v_data);
+        stats.move_schedules.column_repr = column_repr;
+        stats.move_schedules.transpose_strategy
+                = params.move_schedules.transpose_strategy;
+        if (stats.collect_nnz) {
+            stats.move_schedules.nnz_r_before = matrix_nnz_(r_data);
+            stats.move_schedules.nnz_v_before = matrix_nnz_(v_data);
         }
         if (i != j) {
             detail::ManipulationWorkspace<Int> workspace(column_repr, n_rows);
-            move_impl_(i, j, method_stats, params.n_threads,
+            move_impl_(i, j, stats.move_schedules, params.n_threads,
                        params.move_schedules.transpose_strategy, workspace);
         }
-        if (method_stats) {
-            method_stats->nnz_r_after = matrix_nnz_(r_data);
-            method_stats->nnz_v_after = matrix_nnz_(v_data);
-            method_stats->elapsed_total += total_timer.elapsed();
-            stats->refresh_legacy(*method_stats);
+        if (stats.collect_nnz) {
+            stats.move_schedules.nnz_r_after = matrix_nnz_(r_data);
+            stats.move_schedules.nnz_v_after = matrix_nnz_(v_data);
         }
+        stats.move_schedules.elapsed_total += total_timer.elapsed();
+        stats.refresh_legacy(stats.move_schedules);
     }
 
     template<class Int> void VRUDecomposition<Int>::move_impl_(
-            size_t i, size_t j, MoveSchedulesStats* stats, int n_threads,
+            size_t i, size_t j, MoveSchedulesStats& stats, int n_threads,
             MatrixTransposeStrategy transpose_strategy,
             detail::ManipulationWorkspace<Int>& workspace)
     {
@@ -3847,7 +3831,7 @@ namespace oineus {
 
     template<class Int> size_t VRUDecomposition<Int>::apply_move_schedule(
             const std::vector<size_t>& new_to_old,
-            DecompositionManipStats* stats, const ReductionParams& params)
+            DecompositionManipStats& stats, const ReductionParams& params)
     {
         Timer total_timer;
         check_manip_preconditions_("apply_move_schedule");
@@ -3862,15 +3846,14 @@ namespace oineus {
                                              "must preserve dimension blocks");
         }
 
-        auto* method_stats = stats ? &stats->move_schedules : nullptr;
         const ColumnRepr column_repr
                 = params.move_schedules.col_repr.value_or(col_repr_);
-        if (method_stats) {
-            method_stats->column_repr = column_repr;
-            method_stats->transpose_strategy
-                    = params.move_schedules.transpose_strategy;
-            method_stats->nnz_r_before = matrix_nnz_(r_data);
-            method_stats->nnz_v_before = matrix_nnz_(v_data);
+        stats.move_schedules.column_repr = column_repr;
+        stats.move_schedules.transpose_strategy
+                = params.move_schedules.transpose_strategy;
+        if (stats.collect_nnz) {
+            stats.move_schedules.nnz_r_before = matrix_nnz_(r_data);
+            stats.move_schedules.nnz_v_before = matrix_nnz_(v_data);
         }
 
         auto old_to_new = invert_perm(new_to_old);
@@ -3928,8 +3911,7 @@ namespace oineus {
         std::iota(cur.begin(), cur.end(),
                   size_t(0)); // cur[o] = position of old cell o
         detail::ManipulationWorkspace<Int> workspace(column_repr, n_rows);
-        if (method_stats)
-            method_stats->initial_footrule = footrule(pos);
+        stats.move_schedules.initial_footrule = footrule(pos);
 
         double schedule_seconds = schedule_timer.elapsed();
 
@@ -3979,9 +3961,9 @@ namespace oineus {
                 }
                 schedule_seconds += choice_timer.elapsed();
                 if (source == target) continue;
-                move_impl_(source, target, method_stats, params.n_threads,
-                           params.move_schedules.transpose_strategy,
-                           workspace);
+                move_impl_(source, target, stats.move_schedules,
+                           params.n_threads,
+                           params.move_schedules.transpose_strategy, workspace);
                 ++n_moves_done;
                 Timer bookkeeping_timer;
                 apply_position_move(source, target);
@@ -4105,13 +4087,12 @@ namespace oineus {
                         best_cost = candidate_cost;
                     }
                 }
-                if (method_stats)
-                    method_stats->n_candidate_scores
-                            += static_cast<long long>(movable.size());
+                stats.move_schedules.n_candidate_scores
+                        += static_cast<long long>(movable.size());
                 schedule_seconds += choice_timer.elapsed();
 
                 const size_t cell = movable[best_index];
-                move_impl_(best_source, best_target, method_stats,
+                move_impl_(best_source, best_target, stats.move_schedules,
                            params.n_threads,
                            params.move_schedules.transpose_strategy,
                            workspace);
@@ -4132,14 +4113,14 @@ namespace oineus {
                     "apply_move_schedule: internal scheduler did not realize "
                     "the requested permutation");
 
-        if (method_stats) {
-            method_stats->elapsed_schedule_build += schedule_seconds;
-            method_stats->final_footrule = footrule(pos);
-            method_stats->nnz_r_after = matrix_nnz_(r_data);
-            method_stats->nnz_v_after = matrix_nnz_(v_data);
-            method_stats->elapsed_total += total_timer.elapsed();
-            stats->refresh_legacy(*method_stats);
+        stats.move_schedules.elapsed_schedule_build += schedule_seconds;
+        stats.move_schedules.final_footrule = footrule(pos);
+        if (stats.collect_nnz) {
+            stats.move_schedules.nnz_r_after = matrix_nnz_(r_data);
+            stats.move_schedules.nnz_v_after = matrix_nnz_(v_data);
         }
+        stats.move_schedules.elapsed_total += total_timer.elapsed();
+        stats.refresh_legacy(stats.move_schedules);
         return n_moves_done;
     }
 
@@ -4265,33 +4246,32 @@ namespace oineus {
 
     template<class Int> void VRUDecomposition<Int>::update_with_permutation(
             const std::vector<size_t>& new_to_old,
-            DecompositionManipStats* stats, const ReductionParams& params)
+            DecompositionManipStats& stats, const ReductionParams& params)
     {
         Timer total_timer;
-        auto* method_stats = stats ? &stats->warm_starts : nullptr;
         const ColumnRepr column_repr
                 = params.warm_starts.col_repr.value_or(col_repr_);
-        if (method_stats) {
-            method_stats->column_repr = column_repr;
-            method_stats->nnz_r_before = matrix_nnz_(r_data);
-            method_stats->nnz_v_before = matrix_nnz_(v_data);
+        stats.warm_starts.column_repr = column_repr;
+        if (stats.collect_nnz) {
+            stats.warm_starts.nnz_r_before = matrix_nnz_(r_data);
+            stats.warm_starts.nnz_v_before = matrix_nnz_(v_data);
         }
         update_with_permutation_impl_(
                 new_to_old, params.warm_starts.use_clearing,
-                params.warm_starts.ensure_v_triangular, method_stats,
+                params.warm_starts.ensure_v_triangular, stats.warm_starts,
                 column_repr);
-        if (method_stats) {
-            method_stats->nnz_r_after = matrix_nnz_(r_data);
-            method_stats->nnz_v_after = matrix_nnz_(v_data);
-            method_stats->elapsed_total += total_timer.elapsed();
-            stats->refresh_legacy(*method_stats);
+        if (stats.collect_nnz) {
+            stats.warm_starts.nnz_r_after = matrix_nnz_(r_data);
+            stats.warm_starts.nnz_v_after = matrix_nnz_(v_data);
         }
+        stats.warm_starts.elapsed_total += total_timer.elapsed();
+        stats.refresh_legacy(stats.warm_starts);
     }
 
     template<class Int>
     void VRUDecomposition<Int>::update_with_permutation_impl_(
             const std::vector<size_t>& new_to_old, bool use_clearing,
-            bool ensure_V_triangular, WarmStartsStats* stats,
+            bool ensure_V_triangular, WarmStartsStats& stats,
             ColumnRepr column_repr)
     {
         check_manip_preconditions_("update_with_permutation");
@@ -4325,7 +4305,7 @@ namespace oineus {
         relabel_rows_(r_data, old_to_new);
         relabel_rows_(v_data, old_to_new);
         relabel_rows_(d_data, old_to_new);
-        if (stats) stats->elapsed_permute += t_permute.elapsed();
+        stats.elapsed_permute += t_permute.elapsed();
 
         long long ar = 0, av = 0;
         long long n_cleared = 0;
@@ -4357,9 +4337,8 @@ namespace oineus {
             v_data = std::move(nV);
             r_data = std::move(nR);
             d_data = std::move(nD);
-            if (stats)
-                stats->elapsed_make_upper_triangular
-                        += triangular_timer.elapsed();
+            stats.elapsed_make_upper_triangular
+                    += triangular_timer.elapsed();
         }
         else {
             Timer conjugation_timer;
@@ -4377,16 +4356,14 @@ namespace oineus {
             v_data = std::move(nV);
             r_data = std::move(nR);
             d_data = std::move(nD);
-            if (stats)
-                stats->elapsed_permute += conjugation_timer.elapsed();
+            stats.elapsed_permute += conjugation_timer.elapsed();
         }
 
         // Final Algorithm 3 reduction of R, recording column operations into V.
         Timer t_re;
         rereduce_warm_(
                 use_clearing, column_repr, ar, av, n_cleared);
-        if (stats)
-            stats->elapsed_rereduce += t_re.elapsed();
+        stats.elapsed_rereduce += t_re.elapsed();
 
         is_reduced = true;
         if (not u_data_t.empty())
@@ -4394,18 +4371,16 @@ namespace oineus {
         for(auto& kv : is_elz_in_dim_)
             kv.second = false;
 
-        if (stats) {
-            stats->n_column_additions_r += ar;
-            stats->n_column_additions_v += av;
-            stats->n_cleared += n_cleared;
-            // Three row-relabels, three column materializations, final
-            // reduction, the optional V-reduction pass, the clearing guard,
-            // and the fail-fast V scan for the no-triangularization case.
-            stats->n_columns_scanned +=
-                    (use_clearing ? 9
-                                  : (ensure_V_triangular ? 8 : 7))
-                    * static_cast<long long>(n);
-        }
+        stats.n_column_additions_r += ar;
+        stats.n_column_additions_v += av;
+        stats.n_cleared += n_cleared;
+        // Three row-relabels, three column materializations, final reduction,
+        // the optional V-reduction pass, the clearing guard, and the fail-fast
+        // V scan for the no-triangularization case.
+        stats.n_columns_scanned
+                += (use_clearing ? 9
+                                 : (ensure_V_triangular ? 8 : 7))
+                   * static_cast<long long>(n);
     }
 
     template<class Int>
@@ -4413,7 +4388,7 @@ namespace oineus {
                                                   const MatrixData& new_boundary,
                                                   const std::vector<Int>& new_dim_first,
                                                   const std::vector<Int>& new_dim_last,
-                                                  DecompositionManipStats* stats,
+                                                  DecompositionManipStats& stats,
                                                   const ReductionParams& params)
     {
         Timer total_timer;
@@ -4422,7 +4397,6 @@ namespace oineus {
                 = params.warm_starts.ensure_v_triangular;
         const ColumnRepr column_repr
                 = params.warm_starts.col_repr.value_or(col_repr_);
-        auto* method_stats = stats ? &stats->warm_starts : nullptr;
 
         check_manip_preconditions_("update_with_edits");
         if (dualize_)
@@ -4436,10 +4410,10 @@ namespace oineus {
             throw std::runtime_error(
                     "update_with_edits: dim arrays size mismatch");
 
-        if (method_stats) {
-            method_stats->column_repr = column_repr;
-            method_stats->nnz_r_before = matrix_nnz_(r_data);
-            method_stats->nnz_v_before = matrix_nnz_(v_data);
+        stats.warm_starts.column_repr = column_repr;
+        if (stats.collect_nnz) {
+            stats.warm_starts.nnz_r_before = matrix_nnz_(r_data);
+            stats.warm_starts.nnz_v_before = matrix_nnz_(v_data);
         }
 
         // survivors in new order; ranks and maps
@@ -4494,10 +4468,10 @@ namespace oineus {
                         "upper-triangular V after the survivor reorder; "
                         "enable params.warm_starts.ensure_v_triangular");
         }
-        if (method_stats)
-            method_stats->elapsed_resize += t_resize.elapsed();
+        stats.warm_starts.elapsed_resize += t_resize.elapsed();
         update_with_permutation_impl_(
-                reorder, use_clearing, ensure_V_triangular, method_stats,
+                reorder, use_clearing, ensure_V_triangular,
+                stats.warm_starts,
                 column_repr);
         Timer rebuild_timer;
 
@@ -4543,36 +4517,34 @@ namespace oineus {
         is_elz_in_dim_.clear();
         for(dim_type d = 0; d < dim_first.size(); ++d)
             is_elz_in_dim_[d] = false;
-        if (method_stats)
-            method_stats->elapsed_resize += rebuild_timer.elapsed();
+        stats.warm_starts.elapsed_resize += rebuild_timer.elapsed();
 
         // Step 4: re-reduce R over the warm basis.
         Timer t_re;
         long long ar = 0, av = 0, n_cleared = 0;
         rereduce_warm_(
                 use_clearing, column_repr, ar, av, n_cleared);
-        if (method_stats)
-            method_stats->elapsed_rereduce += t_re.elapsed();
+        stats.warm_starts.elapsed_rereduce += t_re.elapsed();
 
         is_reduced = true;
         if (not u_data_t.empty())
             u_data_t.clear();
 
-        if (method_stats) {
-            method_stats->n_column_additions_r += ar;
-            method_stats->n_column_additions_v += av;
-            method_stats->n_cleared += n_cleared;
-            // Algorithm 3 recorded its own scans above. Count the three
-            // nR/nV/nD rebuild passes, the final R pass, and the optional
-            // clearing guard here.
-            method_stats->n_columns_scanned
-                    += (use_clearing ? 5 : 4)
-                    * static_cast<long long>(n_new);
-            method_stats->nnz_r_after = matrix_nnz_(r_data);
-            method_stats->nnz_v_after = matrix_nnz_(v_data);
-            method_stats->elapsed_total += total_timer.elapsed();
-            stats->refresh_legacy(*method_stats);
+        stats.warm_starts.n_column_additions_r += ar;
+        stats.warm_starts.n_column_additions_v += av;
+        stats.warm_starts.n_cleared += n_cleared;
+        // Algorithm 3 recorded its own scans above. Count the three nR/nV/nD
+        // rebuild passes, the final R pass, and the optional clearing guard
+        // here.
+        stats.warm_starts.n_columns_scanned
+                += (use_clearing ? 5 : 4)
+                   * static_cast<long long>(n_new);
+        if (stats.collect_nnz) {
+            stats.warm_starts.nnz_r_after = matrix_nnz_(r_data);
+            stats.warm_starts.nnz_v_after = matrix_nnz_(v_data);
         }
+        stats.warm_starts.elapsed_total += total_timer.elapsed();
+        stats.refresh_legacy(stats.warm_starts);
     }
 
     template<class Int>
@@ -4600,18 +4572,15 @@ namespace oineus {
     // column (-1) is the smallest pivot.
     template<class Int> void VRUDecomposition<Int>::remove_simplices(
             const std::vector<size_t>& cells_to_remove,
-            DecompositionManipStats* stats, int n_threads,
+            DecompositionManipStats& stats, int n_threads,
             const ReductionParams& params)
     {
         Timer total_timer;
-        auto* method_stats = stats ? &stats->sirup : nullptr;
         const ColumnRepr column_repr
                 = params.sirup.col_repr.value_or(col_repr_);
-        if (method_stats) {
-            method_stats->column_repr = column_repr;
-            method_stats->transpose_strategy
-                    = params.sirup.transpose_strategy;
-        }
+        stats.sirup.column_repr = column_repr;
+        stats.sirup.transpose_strategy
+                = params.sirup.transpose_strategy;
         // Lighter preconditions than check_manip_preconditions_: SiRUP reads
         // only R and V, never D, so d_data is not required.
         if (not is_reduced)
@@ -4630,9 +4599,9 @@ namespace oineus {
 
         long long n_add_r = 0, n_add_v = 0;
         long long n_queries = 0, n_scanned = 0;
-        if (method_stats) {
-            method_stats->nnz_r_before = matrix_nnz_(r_data);
-            method_stats->nnz_v_before = matrix_nnz_(v_data);
+        if (stats.collect_nnz) {
+            stats.sirup.nnz_r_before = matrix_nnz_(r_data);
+            stats.sirup.nnz_v_before = matrix_nnz_(v_data);
         }
 
         // mark removed set (dedup + range check)
@@ -4653,13 +4622,13 @@ namespace oineus {
         // The empty update is a true no-op. In particular, preserve a valid
         // full row-index cache instead of replacing it with a V-only index.
         if (L.empty()) {
-            if (method_stats) {
-                method_stats->n_queries += n_queries;
-                method_stats->nnz_r_after = method_stats->nnz_r_before;
-                method_stats->nnz_v_after = method_stats->nnz_v_before;
-                method_stats->elapsed_total += total_timer.elapsed();
-                stats->refresh_legacy(*method_stats);
+            stats.sirup.n_queries += n_queries;
+            if (stats.collect_nnz) {
+                stats.sirup.nnz_r_after = stats.sirup.nnz_r_before;
+                stats.sirup.nnz_v_after = stats.sirup.nnz_v_before;
             }
+            stats.sirup.elapsed_total += total_timer.elapsed();
+            stats.refresh_legacy(stats.sirup);
             return;
         }
 
@@ -4692,11 +4661,8 @@ namespace oineus {
         invalidate_dynamic_();
         Timer row_index_timer;
         ensure_ri_v_(n_threads, params.sirup.transpose_strategy);
-        if (method_stats)
-            method_stats->elapsed_row_index_build
-                    += row_index_timer.elapsed();
-        if (method_stats)
-            ++method_stats->n_row_index_builds;
+        stats.sirup.elapsed_row_index_build += row_index_timer.elapsed();
+        ++stats.sirup.n_row_index_builds;
         n_scanned += static_cast<long long>(n_old);
         detail::ManipulationWorkspace<Int> workspace(column_repr, n_rows);
         Timer update_timer;
@@ -4783,8 +4749,7 @@ namespace oineus {
             r_data[j].clear();
         }
 
-        if (method_stats)
-            method_stats->elapsed_update += update_timer.elapsed();
+        stats.sirup.elapsed_update += update_timer.elapsed();
         Timer compaction_timer;
 
         // -------- compaction: drop removed rows/columns, renumber survivors
@@ -4877,18 +4842,18 @@ namespace oineus {
         invalidate_dynamic_(); // ri_v_ is now stale / wrong-sized
         is_reduced = true;
 
-        if (method_stats) {
-            method_stats->elapsed_compaction += compaction_timer.elapsed();
-            method_stats->n_removed += static_cast<long long>(L.size());
-            method_stats->n_column_additions_r += n_add_r;
-            method_stats->n_column_additions_v += n_add_v;
-            method_stats->n_queries += n_queries;
-            method_stats->n_columns_scanned += n_scanned;
-            method_stats->nnz_r_after = matrix_nnz_(r_data);
-            method_stats->nnz_v_after = matrix_nnz_(v_data);
-            method_stats->elapsed_total += total_timer.elapsed();
-            stats->refresh_legacy(*method_stats);
+        stats.sirup.elapsed_compaction += compaction_timer.elapsed();
+        stats.sirup.n_removed += static_cast<long long>(L.size());
+        stats.sirup.n_column_additions_r += n_add_r;
+        stats.sirup.n_column_additions_v += n_add_v;
+        stats.sirup.n_queries += n_queries;
+        stats.sirup.n_columns_scanned += n_scanned;
+        if (stats.collect_nnz) {
+            stats.sirup.nnz_r_after = matrix_nnz_(r_data);
+            stats.sirup.nnz_v_after = matrix_nnz_(v_data);
         }
+        stats.sirup.elapsed_total += total_timer.elapsed();
+        stats.refresh_legacy(stats.sirup);
     }
 
     template<class Int>

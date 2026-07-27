@@ -158,7 +158,7 @@ static void check_removal_fil(Fil fil, const std::vector<size_t>& seeds,
 
     Decomp dc = reduced_fil(fil, clearing);
     oineus::DecompositionManipStats stats;
-    dc.remove_simplices(L, &stats, 1);
+    dc.remove_simplices(L, stats, 1);
 
     REQUIRE(dc.r_data.size() == D.size() - L.size());
     REQUIRE(is_matrix_reduced(dc.r_data));
@@ -176,7 +176,7 @@ static void check_removal(const MatrixData& D, const std::vector<size_t>& seeds,
 
     Decomp dc = reduced(D, clearing);
     oineus::DecompositionManipStats stats;
-    dc.remove_simplices(L, &stats, 1);
+    dc.remove_simplices(L, stats, 1);
 
     REQUIRE(dc.r_data.size() == D.size() - L.size());
     REQUIRE(is_matrix_reduced(dc.r_data));
@@ -215,13 +215,15 @@ TEST_CASE("remove_simplices: repeated successive removals stay correct")
     MatrixData D_cur = fil.boundary_matrix(1);
     Decomp dc = reduced_fil(fil, false);
     std::mt19937 gen(7);
+    oineus::DecompositionManipStats stats;
+    stats.collect_nnz = false;
 
     for(int round = 0; round < 4 and D_cur.size() > 2; ++round) {
         std::uniform_int_distribution<size_t> pick(0, D_cur.size() - 1);
         std::vector<size_t> seeds{pick(gen)};
         auto L = coface_closure(D_cur, seeds);
 
-        dc.remove_simplices(L, nullptr, 1);
+        dc.remove_simplices(L, stats, 1);
         D_cur = compact_boundary(D_cur, L);
 
         REQUIRE(dc.r_data.size() == D_cur.size());
@@ -264,7 +266,7 @@ TEST_CASE("remove_simplices: batched non-triangular V removal")
         REQUIRE(dc.is_reduced_consistent());
 
         oineus::DecompositionManipStats stats;
-        dc.remove_simplices(L, &stats, 1);
+        dc.remove_simplices(L, stats, 1);
 
         REQUIRE(is_matrix_reduced(dc.r_data));
         REQUIRE(pairing(dc.r_data) == expected);
@@ -279,5 +281,7 @@ TEST_CASE("remove_simplices: rejects a non-coface-closed set")
     auto D = triangle_boundary();
     Decomp dc = reduced(D, false);
     // {edge 3} alone is not coface-closed: the triangle 6 has it as a face.
-    REQUIRE_THROWS(dc.remove_simplices(std::vector<size_t>{3}, nullptr, 1));
+    oineus::DecompositionManipStats stats;
+    REQUIRE_THROWS(
+            dc.remove_simplices(std::vector<size_t>{3}, stats, 1));
 }
