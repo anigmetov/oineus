@@ -158,58 +158,110 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
     using APColumn = std::atomic<PColumn>;
     using AMatrix = std::vector<APColumn>;
 
-    using CachedColumn = std::set<Entry>;
-
     static bool is_zero(const Column* c) { return c->empty(); }
+    static bool is_zero(Column* c) { return c->empty(); }
     static bool is_zero(const Column& c) { return c.empty(); }
 
     static size_t r_column_size(const Column& col) { return col.size(); }
     static size_t v_column_size([[maybe_unused]] const Column& col) { return 0; }
 
-    static size_t r_column_size(const CachedColumn& col) { return col.size(); }
-    static size_t v_column_size([[maybe_unused]] const CachedColumn& col) { return 0; }
+    template<class CachedColumn>
+    static size_t r_column_size(const CachedColumn& col)
+    {
+        return col.size();
+    }
+
+    template<class CachedColumn>
+    static size_t v_column_size(const CachedColumn&)
+    {
+        return 0;
+    }
 
     static Int low(const Column* c)
     {
         return c->empty() ? -1 : c->back();
     }
 
-    static CachedColumn load_to_cache(const Column& col)
+    static Int low(Column* c)
     {
-        return CachedColumn(col.begin(), col.end());
+        return c->empty() ? -1 : c->back();
     }
 
-    static CachedColumn load_to_cache(Column* col)
+    template<class CachedColumn>
+    static bool is_zero(const CachedColumn& col)
     {
-        if (col == nullptr)
-            return CachedColumn();
+        return col.is_zero();
+    }
+
+    template<class CachedColumn>
+    static Int low(const CachedColumn& col)
+    {
+        return col.low();
+    }
+
+    template<class CachedColumn>
+    static Int top(const CachedColumn& col)
+    {
+        return col.top();
+    }
+
+    template<class CachedColumn>
+    static void reserve(CachedColumn& col, size_t n_rows)
+    {
+        col.reserve(n_rows);
+    }
+
+    template<class CachedColumn>
+    static void load_to_cache(const Column& col, CachedColumn& cached)
+    {
+        cached.load(col);
+    }
+
+    template<class CachedColumn>
+    static void load_to_cache(const Column* col, CachedColumn& cached)
+    {
+        if (col)
+            cached.load(*col);
         else
-            return load_to_cache(*col);
+            cached.clear();
     }
 
+    template<class CachedColumn>
     static void add_to_cached(const Column& pivot, CachedColumn& reduced)
     {
-        add_to_cached(&pivot, reduced);
+        reduced.add(pivot);
     }
 
-    static CachedColumn cached_identity_column(Int col_idx)
+    template<class CachedColumn>
+    static void add_to_cached(const Column* pivot, CachedColumn& reduced)
     {
-        return CachedColumn({col_idx});
+        if (pivot) reduced.add(*pivot);
+    }
+
+    template<class CachedColumn>
+    static PColumn load_from_cache(const CachedColumn& cached)
+    {
+        if (cached.is_zero()) return nullptr;
+        auto* col = new Column();
+        cached.to_vector(*col);
+        return col;
+    }
+
+    template<class CachedColumn>
+    static void load_from_cache(const CachedColumn& cached, Column& col)
+    {
+        cached.to_vector(col);
+    }
+
+    static Column make_resolved(SparseColumn<Int>&& r, Int)
+    {
+        return Column(std::move(r));
     }
 
     // sort by index
     static void sort(Column& col)
     {
         std::sort(col.begin(), col.end());
-    }
-
-    static void add_to_cached(const Column* pivot, CachedColumn& reduced)
-    {
-        for(auto e : *pivot) {
-            auto iter_exists = reduced.insert(e);
-            if (!iter_exists.second)
-                reduced.erase(iter_exists.first);
-        }
     }
 
     static Column& r_data(Column* col) { return *col; }
@@ -220,39 +272,6 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
     {
         for (const auto& e : col)
             out << e << " ";
-    }
-
-    static bool is_zero(const CachedColumn& col)
-    {
-        return col.empty();
-    }
-
-    static Int low(const CachedColumn& col)
-    {
-        return is_zero(col) ? -1 : *col.rbegin();
-    }
-
-    // Symmetric of low: smallest entry in the cached residual.
-    // Used by row-form U inversion (compute_u_row_bounded), where the
-    // residual is consumed top-down (V^T is lower unit-triangular ->
-    // forward substitution -> top of residual strictly increases each
-    // iteration).
-    static Int top(const CachedColumn& col)
-    {
-        return is_zero(col) ? -1 : *col.begin();
-    }
-
-    static PColumn load_from_cache(const CachedColumn& col)
-    {
-        if (col.empty())
-            return nullptr;
-        else
-            return new Column(col.begin(), col.end());
-    }
-
-    static void load_from_cache(const CachedColumn& cached_col, Column& col)
-    {
-        col = Column(cached_col.begin(), cached_col.end());
     }
 
     // get identity matrix
@@ -897,87 +916,6 @@ std::ostream& operator<<(std::ostream& out, const std::vector<std::atomic<RVColu
     out << "\n";
     return out;
 }
-
-template<typename Int_, int P>
-struct SimpleRVMatrixTraits {
-    using Int = Int_;
-};
-
-template<typename Int_>
-struct SimpleRVMatrixTraits<Int_, 2> {
-    using Int = Int_;
-
-    using Column = RVColumn<Int, 2>;
-    using CachedColumn = std::pair<std::set<Int>, std::set<Int>>;
-    using PColumn = Column*;
-    using APColumn = std::atomic<PColumn>;
-    using AMatrix = std::vector<APColumn>;
-
-    static bool is_zero(const Column* col)       { return col->is_zero(); }
-    static bool is_zero(const CachedColumn& col) { return col.first.empty(); }
-
-    static Int low(const Column* col)       { return col->low(); }
-    static Int low(const Column& col)       { return col.low(); }
-
-    static Int low(const CachedColumn& col) { return is_zero(col) ? -1 : *col.first.rbegin(); }
-
-    static size_t r_column_size(const Column& col) { return col.r_column.size(); }
-    static size_t v_column_size(const Column& col) { return col.v_column.size(); }
-
-    static size_t r_column_size(const CachedColumn& col) { return col.first.size(); }
-    static size_t v_column_size(const CachedColumn& col) { return col.second.size(); }
-
-    static void add_to_cached(const Column& pivot, CachedColumn& reduced)
-    {
-        SimpleSparseMatrixTraits<Int, 2>::add_to_cached(pivot.r_column, reduced.first);
-        SimpleSparseMatrixTraits<Int, 2>::add_to_cached(pivot.v_column, reduced.second);
-    }
-
-    static void add_to_cached(const Column* pivot, CachedColumn& reduced)
-    {
-        add_to_cached(*pivot, reduced);
-    }
-
-    static CachedColumn load_to_cache(const Column& col)
-    {
-        return {{col.r_column.begin(), col.r_column.end()}, {col.v_column.begin(), col.v_column.end()}};
-    }
-
-    static CachedColumn load_to_cache(Column* col)
-    {
-        if (col == nullptr)
-            return {{}, {}};
-        else
-            return load_to_cache(*col);
-    }
-
-    static PColumn load_from_cache(const CachedColumn& col)
-    {
-        return new Column({col.first.begin(), col.first.end()}, {col.second.begin(), col.second.end()});
-    }
-
-    static auto& r_data(Column* col) { return col->r_column; }
-
-    static std::string check_col_duplicates(PColumn col)
-    {
-        if (col == nullptr) return "";
-        std::string s_r = SimpleSparseMatrixTraits<Int, 2>::check_col_duplicates(&(col->r_column));
-        std::string s_v = SimpleSparseMatrixTraits<Int, 2>::check_col_duplicates(&(col->v_column));
-        return s_r + s_v;
-    }
-//    // get identity matrix
-//    static Matrix eye(size_t n)
-//    {
-//        Matrix cols{n};
-//
-//        for(Int i = 0 ; i < n ; ++i)
-//            cols[i].emplace_back(i);
-//        return cols;
-//    }
-
-
-};
-
 
 template<typename Int_>
 struct SparseMatrix {

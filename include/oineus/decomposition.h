@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <unordered_set>
 #include <utility>
 #include <variant>
@@ -452,7 +453,7 @@ namespace oineus {
     // reallocates a fresh column on every add and dominated the (serial, dense)
     // cohomology ELZ restore. This one caches the current R and V into reusable
     // working columns
-    // (v_work, r_work -- whatever WorkCol the reduction's col_repr picked:
+    // (v_work, r_work -- whatever cached column the RV traits selected:
     // BitTree/Heap/Full/Set), does every XOR in that representation allocation-free,
     // and materializes once at the end. The caller owns v_work/r_work and reuses
     // them across its column block, so the O(n) dense buffer is allocated once per
@@ -465,13 +466,15 @@ namespace oineus {
     // leaving already-recorded larger survivors final. Otherwise the candidate is a
     // survivor: record it and clear it from the working V. Survivors are produced in
     // decreasing order, so reverse for the ascending at-rest column.
-    template<class Int, class WorkCol>
+    template<class RVTraits>
     bool restore_elz_column_parallel_repr(
-            typename SimpleRVMatrixTraits<Int, 2>::AMatrix& r_v_matrix,
-            size_t current_col, WorkCol& v_work, WorkCol& r_work,
-            SparseColumn<Int>& kept_v)
+            typename RVTraits::AMatrix& r_v_matrix, size_t current_col,
+            typename RVTraits::ComponentCachedColumn& v_work,
+            typename RVTraits::ComponentCachedColumn& r_work,
+            SparseColumn<typename RVTraits::Int>& kept_v)
     {
-        using RVColumn = typename SimpleRVMatrixTraits<Int, 2>::Column;
+        using Int = typename RVTraits::Int;
+        using RVColumn = typename RVTraits::Column;
 
         auto current_ptr = r_v_matrix[current_col].load(std::memory_order_relaxed);
         if (current_ptr == nullptr)
@@ -635,8 +638,30 @@ namespace oineus {
     struct VRUDecomposition {
         // types
         using Int = Int_;
-        using IntSparseColumn = SparseColumn<Int>;
-        using MatrixData = std::vector<IntSparseColumn>;
+        using SetRTraits = SetRMatrixTraits<Int>;
+        using HeapRTraits = HeapRMatrixTraits<Int>;
+        using FullRTraits = FullRMatrixTraits<Int>;
+        using BitTreeRTraits = BitTreeRMatrixTraits<Int>;
+        using SetRVTraits = SetRVMatrixTraits<Int>;
+        using HeapRVTraits = HeapRVMatrixTraits<Int>;
+        using FullRVTraits = FullRVMatrixTraits<Int>;
+        using BitTreeRVTraits = BitTreeRVMatrixTraits<Int>;
+
+        using IntSparseColumn = typename SetRTraits::Column;
+        using MatrixData = typename SetRTraits::Matrix;
+
+        static_assert(std::is_same_v<typename SetRTraits::Column,
+                                    typename HeapRTraits::Column>);
+        static_assert(std::is_same_v<typename SetRTraits::Column,
+                                    typename FullRTraits::Column>);
+        static_assert(std::is_same_v<typename SetRTraits::Column,
+                                    typename BitTreeRTraits::Column>);
+        static_assert(std::is_same_v<typename SetRVTraits::AMatrix,
+                                    typename HeapRVTraits::AMatrix>);
+        static_assert(std::is_same_v<typename SetRVTraits::AMatrix,
+                                    typename FullRVTraits::AMatrix>);
+        static_assert(std::is_same_v<typename SetRVTraits::AMatrix,
+                                    typename BitTreeRVTraits::AMatrix>);
 
         // data
         MatrixData d_data;
@@ -922,8 +947,8 @@ namespace oineus {
         // Concrete working-array types consumed by the parallel cores. The stored
         // column type is col_repr-independent (see column_repr.h), so these are the
         // same type the filtration builders return.
-        using RVWorkingMatrix = std::vector<std::atomic<RVColumn<Int, 2>*>>;
-        using RWorkingMatrix  = std::vector<std::atomic<SparseColumn<Int>*>>;
+        using RVWorkingMatrix = typename SetRVTraits::AMatrix;
+        using RWorkingMatrix = typename SetRTraits::AMatrix;
 
         // Set the dim blocks (with the dualize remap), n_rows, has_d_data_, and ELZ
         // flags WITHOUT building any matrix. Used by the fused factories that build
@@ -975,10 +1000,10 @@ namespace oineus {
                 int n_threads, bool keep_working)
         {
             switch (params.advanced.col_repr) {
-                case ColumnRepr::Set:     reduce_parallel_rv_core_<SetColumn<Int>>(params, executor, rv, pivots, n_cols, n_threads, keep_working); break;
-                case ColumnRepr::Heap:    reduce_parallel_rv_core_<HeapColumn<Int>>(params, executor, rv, pivots, n_cols, n_threads, keep_working); break;
-                case ColumnRepr::Full:    reduce_parallel_rv_core_<FullColumn<Int>>(params, executor, rv, pivots, n_cols, n_threads, keep_working); break;
-                case ColumnRepr::BitTree: reduce_parallel_rv_core_<BitTreeColumn<Int>>(params, executor, rv, pivots, n_cols, n_threads, keep_working); break;
+                case ColumnRepr::Set:     reduce_parallel_rv_core_<SetRVTraits>(params, executor, rv, pivots, n_cols, n_threads, keep_working); break;
+                case ColumnRepr::Heap:    reduce_parallel_rv_core_<HeapRVTraits>(params, executor, rv, pivots, n_cols, n_threads, keep_working); break;
+                case ColumnRepr::Full:    reduce_parallel_rv_core_<FullRVTraits>(params, executor, rv, pivots, n_cols, n_threads, keep_working); break;
+                case ColumnRepr::BitTree: reduce_parallel_rv_core_<BitTreeRVTraits>(params, executor, rv, pivots, n_cols, n_threads, keep_working); break;
             }
         }
         void run_r_only_core_dispatch_(const ReductionParams& params, tf::Executor& executor,
@@ -986,10 +1011,10 @@ namespace oineus {
                 int n_threads, bool copy_back_to_r)
         {
             switch (params.advanced.col_repr) {
-                case ColumnRepr::Set:     reduce_parallel_r_only_core_<SetColumn<Int>>(params, executor, ar, pivots, n_cols, n_threads, copy_back_to_r); break;
-                case ColumnRepr::Heap:    reduce_parallel_r_only_core_<HeapColumn<Int>>(params, executor, ar, pivots, n_cols, n_threads, copy_back_to_r); break;
-                case ColumnRepr::Full:    reduce_parallel_r_only_core_<FullColumn<Int>>(params, executor, ar, pivots, n_cols, n_threads, copy_back_to_r); break;
-                case ColumnRepr::BitTree: reduce_parallel_r_only_core_<BitTreeColumn<Int>>(params, executor, ar, pivots, n_cols, n_threads, copy_back_to_r); break;
+                case ColumnRepr::Set:     reduce_parallel_r_only_core_<SetRTraits>(params, executor, ar, pivots, n_cols, n_threads, copy_back_to_r); break;
+                case ColumnRepr::Heap:    reduce_parallel_r_only_core_<HeapRTraits>(params, executor, ar, pivots, n_cols, n_threads, copy_back_to_r); break;
+                case ColumnRepr::Full:    reduce_parallel_r_only_core_<FullRTraits>(params, executor, ar, pivots, n_cols, n_threads, copy_back_to_r); break;
+                case ColumnRepr::BitTree: reduce_parallel_r_only_core_<BitTreeRTraits>(params, executor, ar, pivots, n_cols, n_threads, copy_back_to_r); break;
             }
         }
 
@@ -1478,20 +1503,28 @@ namespace oineus {
         void reduce_parallel_r_only(const ReductionParams& params);
         void reduce_parallel_rv(const ReductionParams& params);
 
-        // Templated reduction kernels, one instantiation per working-column type
-        // (WorkCol = SetColumn<Int>, HeapColumn<Int>, FullColumn<Int>, BitTreeColumn<Int>).
-        template<class WorkCol> void reduce_serial_impl(const ReductionParams& params);
-        template<class WorkCol> void reduce_parallel_r_only_impl(const ReductionParams& params);
-        template<class WorkCol> void reduce_parallel_rv_impl(const ReductionParams& params);
+        // Templated reduction kernels, one instantiation per concrete R or RV
+        // matrix traits type.
+        template<class RTraits>
+        void reduce_serial_impl(const ReductionParams& params);
+        template<class RTraits>
+        void reduce_parallel_r_only_impl(const ReductionParams& params);
+        template<class RVTraits>
+        void reduce_parallel_rv_impl(const ReductionParams& params);
 
         // Templated U-solve kernels. The public compute_u_from_v / _1 /
         // compute_partial_u_rows dispatch on col_repr_ and call these with the
-        // matching WorkCol residual (same set of column types as the reduction).
+        // matching R traits (same cached-column type as the reduction).
         // The row form (compute_partial_u_rows) needs top(), so Heap is excluded
         // there (see the dispatcher).
-        template<class WorkCol> void compute_u_from_v_impl(dim_type dim, size_t n_threads, bool verbose);
-        template<class WorkCol> void compute_u_from_v_1_impl(dim_type dim, size_t n_threads, bool verbose);
-        template<class WorkCol, typename Real, typename ValueAt, typename CmpOp>
+        template<class RTraits>
+        void compute_u_from_v_impl(dim_type dim, size_t n_threads,
+                                   bool verbose);
+        template<class RTraits>
+        void compute_u_from_v_1_impl(dim_type dim, size_t n_threads,
+                                     bool verbose);
+        template<class RTraits, typename Real, typename ValueAt,
+                 typename CmpOp>
         void compute_partial_u_rows_impl(const std::vector<size_t>& rows,
                                          const std::vector<Real>& bounds,
                                          dim_type dim, ValueAt&& value_at,
@@ -1503,14 +1536,16 @@ namespace oineus {
         // classic *_impl prepare (from r_data) or a fused from-filtration builder --
         // and handed in. parallel_reduction itself is untouched. n_cols is sourced
         // from the working array (never size(), which is r_data.size()).
-        template<class WorkCol> void reduce_parallel_r_only_core_(const ReductionParams& params,
+        template<class RTraits>
+        void reduce_parallel_r_only_core_(const ReductionParams& params,
                 tf::Executor& executor,
-                typename GenericSparseMatrixTraits<Int, WorkCol>::AMatrix& ar_matrix,
+                typename RTraits::AMatrix& ar_matrix,
                 AtomicIdxVector& pivots, size_t n_cols, int n_threads,
                 bool copy_back_to_r);
-        template<class WorkCol> void reduce_parallel_rv_core_(const ReductionParams& params,
+        template<class RVTraits>
+        void reduce_parallel_rv_core_(const ReductionParams& params,
                 tf::Executor& executor,
-                typename GenericRVMatrixTraits<Int, WorkCol>::AMatrix& r_v_matrix,
+                typename RVTraits::AMatrix& r_v_matrix,
                 AtomicIdxVector& pivots, size_t n_cols, int n_threads,
                 bool keep_working);
 
@@ -2413,10 +2448,10 @@ namespace oineus {
     void VRUDecomposition<Int>::reduce_serial(const ReductionParams& params)
     {
         switch (params.advanced.col_repr) {
-            case ColumnRepr::Set:     reduce_serial_impl<SetColumn<Int>>(params); break;
-            case ColumnRepr::Heap:    reduce_serial_impl<HeapColumn<Int>>(params); break;
-            case ColumnRepr::Full:    reduce_serial_impl<FullColumn<Int>>(params); break;
-            case ColumnRepr::BitTree: reduce_serial_impl<BitTreeColumn<Int>>(params); break;
+            case ColumnRepr::Set:     reduce_serial_impl<SetRTraits>(params); break;
+            case ColumnRepr::Heap:    reduce_serial_impl<HeapRTraits>(params); break;
+            case ColumnRepr::Full:    reduce_serial_impl<FullRTraits>(params); break;
+            case ColumnRepr::BitTree: reduce_serial_impl<BitTreeRTraits>(params); break;
         }
     }
 
@@ -2424,10 +2459,10 @@ namespace oineus {
     void VRUDecomposition<Int>::reduce_parallel_r_only(const ReductionParams& params)
     {
         switch (params.advanced.col_repr) {
-            case ColumnRepr::Set:     reduce_parallel_r_only_impl<SetColumn<Int>>(params); break;
-            case ColumnRepr::Heap:    reduce_parallel_r_only_impl<HeapColumn<Int>>(params); break;
-            case ColumnRepr::Full:    reduce_parallel_r_only_impl<FullColumn<Int>>(params); break;
-            case ColumnRepr::BitTree: reduce_parallel_r_only_impl<BitTreeColumn<Int>>(params); break;
+            case ColumnRepr::Set:     reduce_parallel_r_only_impl<SetRTraits>(params); break;
+            case ColumnRepr::Heap:    reduce_parallel_r_only_impl<HeapRTraits>(params); break;
+            case ColumnRepr::Full:    reduce_parallel_r_only_impl<FullRTraits>(params); break;
+            case ColumnRepr::BitTree: reduce_parallel_r_only_impl<BitTreeRTraits>(params); break;
         }
     }
 
@@ -2435,15 +2470,15 @@ namespace oineus {
     void VRUDecomposition<Int>::reduce_parallel_rv(const ReductionParams& params)
     {
         switch (params.advanced.col_repr) {
-            case ColumnRepr::Set:     reduce_parallel_rv_impl<SetColumn<Int>>(params); break;
-            case ColumnRepr::Heap:    reduce_parallel_rv_impl<HeapColumn<Int>>(params); break;
-            case ColumnRepr::Full:    reduce_parallel_rv_impl<FullColumn<Int>>(params); break;
-            case ColumnRepr::BitTree: reduce_parallel_rv_impl<BitTreeColumn<Int>>(params); break;
+            case ColumnRepr::Set:     reduce_parallel_rv_impl<SetRVTraits>(params); break;
+            case ColumnRepr::Heap:    reduce_parallel_rv_impl<HeapRVTraits>(params); break;
+            case ColumnRepr::Full:    reduce_parallel_rv_impl<FullRVTraits>(params); break;
+            case ColumnRepr::BitTree: reduce_parallel_rv_impl<BitTreeRVTraits>(params); break;
         }
     }
 
     template<class Int>
-    template<class WorkCol>
+    template<class RTraits>
     void VRUDecomposition<Int>::reduce_serial_impl(const ReductionParams& params)
     {
         CALI_CXX_MARK_FUNCTION;
@@ -2455,7 +2490,7 @@ namespace oineus {
 
         Timer timer_reduction;
 
-        using MatrixTraits = GenericSparseMatrixTraits<Int, WorkCol>;
+        using MatrixTraits = RTraits;
 
         ThreadStats stats {0};
         int n_cleared = 0;
@@ -4857,7 +4892,7 @@ namespace oineus {
     }
 
     template<class Int>
-    template<class WorkCol>
+    template<class RTraits>
     void VRUDecomposition<Int>::reduce_parallel_r_only_impl(const ReductionParams& params)
     {
         CALI_CXX_MARK_FUNCTION;
@@ -4868,7 +4903,7 @@ namespace oineus {
         if (n_cols == 0)
             return;
 
-        using MatrixTraits = GenericSparseMatrixTraits<Int, WorkCol>;
+        using MatrixTraits = RTraits;
         using Column = typename MatrixTraits::Column;
         using AMatrix = std::vector<typename MatrixTraits::APColumn>;
 
@@ -4902,7 +4937,7 @@ namespace oineus {
         // copy_back_to_r mirrors the classic has_d_data_ gate: the ordinary
         // ctor+reduce path keeps R in r_data; the fused diagram-only path frees the
         // working columns and leaves the pivots-only state.
-        reduce_parallel_r_only_core_<WorkCol>(params, executor, ar_matrix, pivots,
+        reduce_parallel_r_only_core_<RTraits>(params, executor, ar_matrix, pivots,
                 n_cols, n_threads, has_d_data_);
     }
 
@@ -4911,14 +4946,14 @@ namespace oineus {
     // initialized pivots array, and runs the reduction, copy-back (or free),
     // copy-pivots, and teardown. parallel_reduction itself is untouched.
     template<class Int>
-    template<class WorkCol>
+    template<class RTraits>
     void VRUDecomposition<Int>::reduce_parallel_r_only_core_(const ReductionParams& params,
             tf::Executor& executor,
-            typename GenericSparseMatrixTraits<Int, WorkCol>::AMatrix& ar_matrix,
+            typename RTraits::AMatrix& ar_matrix,
             AtomicIdxVector& pivots, size_t n_cols, int n_threads,
             bool copy_back_to_r)
     {
-        using MatrixTraits = GenericSparseMatrixTraits<Int, WorkCol>;
+        using MatrixTraits = RTraits;
         using Column = typename MatrixTraits::Column;
         using MemoryReclaimC = MemoryReclaim<Column>;
 
@@ -5056,7 +5091,7 @@ namespace oineus {
     }
 
     template<class Int>
-    template<class WorkCol>
+    template<class RVTraits>
     void VRUDecomposition<Int>::reduce_parallel_rv_impl(const ReductionParams& params)
     {
         CALI_CXX_MARK_FUNCTION;
@@ -5073,7 +5108,7 @@ namespace oineus {
 
         v_data = std::vector<IntSparseColumn>(n_cols);
 
-        using MatrixTraits = GenericRVMatrixTraits<Int, WorkCol>;
+        using MatrixTraits = RVTraits;
 
         using RVColumn = typename MatrixTraits::Column;
         using RVMatrix = std::vector<typename MatrixTraits::APColumn>;
@@ -5102,7 +5137,8 @@ namespace oineus {
         }
         timings_.prepare = timer_prepare.elapsed();
 
-        reduce_parallel_rv_core_<WorkCol>(params, executor, r_v_matrix, pivots, n_cols, n_threads, /*keep_working=*/false);
+        reduce_parallel_rv_core_<RVTraits>(params, executor, r_v_matrix,
+                pivots, n_cols, n_threads, /*keep_working=*/false);
     }
 
     // Parallel RV core: consumes a prepared working RV-column array (built by the
@@ -5111,14 +5147,14 @@ namespace oineus {
     // into r_data/v_data, copy-pivots, and teardown. Assumes v_data is sized to
     // n_cols by the caller. parallel_reduction itself is untouched.
     template<class Int>
-    template<class WorkCol>
+    template<class RVTraits>
     void VRUDecomposition<Int>::reduce_parallel_rv_core_(const ReductionParams& params,
             tf::Executor& executor,
-            typename GenericRVMatrixTraits<Int, WorkCol>::AMatrix& r_v_matrix,
+            typename RVTraits::AMatrix& r_v_matrix,
             AtomicIdxVector& pivots, size_t n_cols, int n_threads,
             bool keep_working)
     {
-        using MatrixTraits = GenericRVMatrixTraits<Int, WorkCol>;
+        using MatrixTraits = RVTraits;
         using RVColumn = typename MatrixTraits::Column;
         using MemoryReclaimC = MemoryReclaim<RVColumn>;
 
@@ -5325,7 +5361,7 @@ namespace oineus {
                 // still have valid Bauer-filled V columns).
                 for(dim_type dim: params.advanced.dims_to_restore_elz) {
                     // Dedicated parallel restore: each worker owns one reusable
-                    // (v_work, r_work) WorkCol pair (the col_repr-chosen
+                    // (v_work, r_work) cached-column pair (the col_repr-chosen
                     // representation) and reuses it across its contiguous column
                     // block, so the O(n) dense buffer is allocated once per worker
                     // rather than once per column. Contiguous in-order blocks are
@@ -5349,12 +5385,15 @@ namespace oineus {
                             restore_workers.emplace_back(
                                     [this, &r_v_matrix, begin, end, tid, n_cols]() {
                                 Timer tm;
-                                WorkCol v_work, r_work;
-                                v_work.reserve(n_cols);
-                                r_work.reserve(n_cols);
+                                using RTraits =
+                                        typename RVTraits::RMatrixTraits;
+                                typename RVTraits::ComponentCachedColumn
+                                        v_work, r_work;
+                                RTraits::reserve(v_work, n_cols);
+                                RTraits::reserve(r_work, n_cols);
                                 SparseColumn<Int> kept_v;   // survivor scratch, reused across columns
                                 for (size_t col_idx = begin; col_idx < end; ++col_idx)
-                                    restore_elz_column_parallel_repr<Int, WorkCol>(
+                                    restore_elz_column_parallel_repr<RVTraits>(
                                             r_v_matrix, col_idx, v_work, r_work, kept_v);
                                 dbg_restore_thread_times_[tid] = tm.elapsed();
                             });
@@ -6078,20 +6117,20 @@ namespace oineus {
         // Pick the residual data structure from the reduction's col_repr (all
         // four are valid for the column form).
         switch (col_repr_) {
-            case ColumnRepr::Set:     compute_u_from_v_1_impl<SetColumn<Int_>>(dim, n_threads, verbose); break;
-            case ColumnRepr::Heap:    compute_u_from_v_1_impl<HeapColumn<Int_>>(dim, n_threads, verbose); break;
-            case ColumnRepr::Full:    compute_u_from_v_1_impl<FullColumn<Int_>>(dim, n_threads, verbose); break;
-            case ColumnRepr::BitTree: compute_u_from_v_1_impl<BitTreeColumn<Int_>>(dim, n_threads, verbose); break;
+            case ColumnRepr::Set:     compute_u_from_v_1_impl<SetRTraits>(dim, n_threads, verbose); break;
+            case ColumnRepr::Heap:    compute_u_from_v_1_impl<HeapRTraits>(dim, n_threads, verbose); break;
+            case ColumnRepr::Full:    compute_u_from_v_1_impl<FullRTraits>(dim, n_threads, verbose); break;
+            case ColumnRepr::BitTree: compute_u_from_v_1_impl<BitTreeRTraits>(dim, n_threads, verbose); break;
         }
     }
 
     template<typename Int_>
-    template<class WorkCol>
+    template<class RTraits>
     void VRUDecomposition<Int_>::compute_u_from_v_1_impl(dim_type dim, size_t n_threads, bool verbose)
     {
         Timer timer;
         u_timings_.reset();
-        using MatrixTraits = SimpleSparseMatrixTraits<Int_, 2>;
+        using MatrixTraits = RTraits;
 
         // compute columns of U in parallel
         MatrixData u_data = MatrixData(v_data.size());
@@ -6113,8 +6152,10 @@ namespace oineus {
 
         for(size_t tid = 0; tid < n_threads; ++tid) {
             workers.emplace_back([this, &u_data, &next_free_column, col_end]() {
-                WorkCol residual;
-                residual.reserve(v_data.size());   // V column indices < v_data.size()
+                typename RTraits::CachedColumn residual;
+                RTraits::reserve(
+                        residual,
+                        v_data.size()); // V column indices < v_data.size()
                 while(true) {
                     const size_t col_idx = next_free_column.fetch_add(1, std::memory_order_relaxed);
                     if (col_idx >= col_end)
@@ -6156,20 +6197,20 @@ namespace oineus {
         // Pick the residual data structure from the reduction's col_repr (all
         // four are valid for the column form).
         switch (col_repr_) {
-            case ColumnRepr::Set:     compute_u_from_v_impl<SetColumn<Int_>>(dim, n_threads, verbose); break;
-            case ColumnRepr::Heap:    compute_u_from_v_impl<HeapColumn<Int_>>(dim, n_threads, verbose); break;
-            case ColumnRepr::Full:    compute_u_from_v_impl<FullColumn<Int_>>(dim, n_threads, verbose); break;
-            case ColumnRepr::BitTree: compute_u_from_v_impl<BitTreeColumn<Int_>>(dim, n_threads, verbose); break;
+            case ColumnRepr::Set:     compute_u_from_v_impl<SetRTraits>(dim, n_threads, verbose); break;
+            case ColumnRepr::Heap:    compute_u_from_v_impl<HeapRTraits>(dim, n_threads, verbose); break;
+            case ColumnRepr::Full:    compute_u_from_v_impl<FullRTraits>(dim, n_threads, verbose); break;
+            case ColumnRepr::BitTree: compute_u_from_v_impl<BitTreeRTraits>(dim, n_threads, verbose); break;
         }
     }
 
     template<typename Int_>
-    template<class WorkCol>
+    template<class RTraits>
     void VRUDecomposition<Int_>::compute_u_from_v_impl(dim_type dim, size_t n_threads, bool verbose)
     {
         Timer timer;
         u_timings_.reset();
-        using MatrixTraits = SimpleSparseMatrixTraits<Int_, 2>;
+        using MatrixTraits = RTraits;
 
         // compute columns of U in parallel
         MatrixData u_data = MatrixData(v_data.size());
@@ -6184,8 +6225,10 @@ namespace oineus {
 
         for(size_t tid = 0; tid < n_threads; ++tid) {
             workers.emplace_back([this, &u_data, &next_free_column, col_end]() {
-                WorkCol residual;
-                residual.reserve(r_data.size());   // max row index < r_data.size()
+                typename RTraits::CachedColumn residual;
+                RTraits::reserve(
+                        residual,
+                        r_data.size()); // max row index < r_data.size()
                 while(true) {
                     const size_t col_idx = next_free_column.fetch_add(1, std::memory_order_relaxed);
                     if (col_idx >= col_end)
@@ -6298,15 +6341,15 @@ namespace oineus {
         // so Heap is unsupported here; Set/Full/BitTree all work.
         switch (col_repr_) {
             case ColumnRepr::Set:
-                compute_partial_u_rows_impl<SetColumn<Int_>>(rows, bounds, dim,
+                compute_partial_u_rows_impl<SetRTraits>(rows, bounds, dim,
                         std::forward<ValueAt>(value_at), std::forward<CmpOp>(cmp_op), n_threads, verbose);
                 break;
             case ColumnRepr::Full:
-                compute_partial_u_rows_impl<FullColumn<Int_>>(rows, bounds, dim,
+                compute_partial_u_rows_impl<FullRTraits>(rows, bounds, dim,
                         std::forward<ValueAt>(value_at), std::forward<CmpOp>(cmp_op), n_threads, verbose);
                 break;
             case ColumnRepr::BitTree:
-                compute_partial_u_rows_impl<BitTreeColumn<Int_>>(rows, bounds, dim,
+                compute_partial_u_rows_impl<BitTreeRTraits>(rows, bounds, dim,
                         std::forward<ValueAt>(value_at), std::forward<CmpOp>(cmp_op), n_threads, verbose);
                 break;
             case ColumnRepr::Heap:
@@ -6318,7 +6361,7 @@ namespace oineus {
     }
 
     template<typename Int_>
-    template<class WorkCol, typename Real, typename ValueAt, typename CmpOp>
+    template<class RTraits, typename Real, typename ValueAt, typename CmpOp>
     void VRUDecomposition<Int_>::compute_partial_u_rows_impl(
             const std::vector<size_t>& rows,
             const std::vector<Real>& bounds,
@@ -6364,7 +6407,7 @@ namespace oineus {
         n_threads = std::min(n_threads, rows.size());
 
         Timer timer;
-        using MatrixTraits = SimpleSparseMatrixTraits<Int_, 2>;
+        using MatrixTraits = RTraits;
 
         // Stage A: build vt_data restricted to dim d (parallel transpose).
         // V is block-diagonal in dim, so transposing only the dim's
@@ -6401,8 +6444,9 @@ namespace oineus {
         for (size_t tid = 0; tid < n_threads; ++tid) {
             workers.emplace_back([this, &rows, &bounds, &vt_data, nc,
                                   &next_free, &value_at, &cmp_op]() {
-                WorkCol residual;
-                residual.reserve(nc);   // V^T column indices < nc
+                typename RTraits::CachedColumn residual;
+                RTraits::reserve(
+                        residual, nc); // V^T column indices < nc
                 while (true) {
                     const size_t i = next_free.fetch_add(1, std::memory_order_relaxed);
                     if (i >= rows.size()) break;

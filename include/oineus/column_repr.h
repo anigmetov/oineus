@@ -9,6 +9,7 @@
 #include <ostream>
 #include <atomic>
 
+#include "params.h"
 #include "sparse_matrix.h"
 
 // Pluggable "working column" data structures for boundary-matrix reduction,
@@ -17,9 +18,8 @@
 //
 // The at-rest storage of every column stays a sorted std::vector<Int>; only the
 // transient residual column used during reduction varies. Each working column
-// type below offers the same small interface; GenericSparseMatrixTraits /
-// GenericRVMatrixTraits adapt them to the trait API consumed by the reduction
-// kernels in decomposition.h.
+// type below offers the same small interface; the concrete R and RV matrix
+// traits near the end adapt them to the API consumed by decomposition.h.
 //
 // Interface a working column must provide (Int = signed index type):
 //   void reserve(size_t n_rows);                 // size dense buffers (no-op for sparse)
@@ -447,92 +447,41 @@ std::ostream& operator<<(std::ostream& out, const BitTreeColumn<Int>& c)
     return out;
 }
 
-// ---------------------------------------------------------------------------
-// Generic Z_2 trait, parameterized by the working column type. Mirrors
-// SimpleSparseMatrixTraits<Int,2> but routes residual-column operations through
-// WorkColT. Storage (Column) stays a sorted std::vector<Int>.
-// ---------------------------------------------------------------------------
-template<typename Int_, typename WorkColT>
-struct GenericSparseMatrixTraits {
-    using Int = Int_;
-    using Entry = Int;
-
-    using Column = SparseColumn<Entry>;
-    using Matrix = std::vector<Column>;
-    using PColumn = Column*;
-    using APColumn = std::atomic<PColumn>;
-    using AMatrix = std::vector<APColumn>;
-
-    using CachedColumn = WorkColT;
-
-    static bool is_zero(const Column* c) { return c->empty(); }
-    static bool is_zero(const Column& c) { return c.empty(); }
-    static bool is_zero(const CachedColumn& col) { return col.is_zero(); }
-
-    static Int low(const Column* c) { return c->empty() ? Int(-1) : c->back(); }
-    static Int low(const CachedColumn& col) { return col.low(); }
-
-    static size_t r_column_size(const Column& col) { return col.size(); }
-    static size_t v_column_size(const Column&) { return 0; }
-    static size_t r_column_size(const CachedColumn& col) { return col.size(); }
-    static size_t v_column_size(const CachedColumn&) { return 0; }
-
-    static void reserve(CachedColumn& col, size_t n_rows) { col.reserve(n_rows); }
-
-    static CachedColumn load_to_cache(const Column& col) { CachedColumn c; c.load(col); return c; }
-    static CachedColumn load_to_cache(Column* col) { CachedColumn c; if (col) c.load(*col); return c; }
-
-    // in-place variants for buffer reuse across columns
-    static void load_to_cache(const Column& col, CachedColumn& c) { c.load(col); }
-    static void load_to_cache(const Column* col, CachedColumn& c) { if (col) c.load(*col); else c.clear(); }
-
-    static void add_to_cached(const Column& pivot, CachedColumn& reduced) { reduced.add(pivot); }
-    static void add_to_cached(const Column* pivot, CachedColumn& reduced) { if (pivot) reduced.add(*pivot); }
-
-    // Wrap a resolver-regenerated apparent R column as a stored column (see the
-    // apparent-resolver hook in parallel_reduction). R-only: the R column IS the
-    // stored column; an apparent column's V is the identity and is not carried.
-    static Column make_resolved(SparseColumn<Int>&& r, Int) { return Column(std::move(r)); }
-
-    static PColumn load_from_cache(const CachedColumn& col)
-    {
-        if (col.is_zero())
-            return nullptr;
-        auto* c = new Column();
-        col.to_vector(*c);
-        return c;
-    }
-
-    static void load_from_cache(const CachedColumn& col, Column& out) { col.to_vector(out); }
-
-    static void sort(Column& col) { std::sort(col.begin(), col.end()); }
-
-    static void add_to_column(Column& a, const Column& b)
-    {
-        SimpleSparseMatrixTraits<Int, 2>::add_to_column(a, b);
-    }
-
-    static std::string check_col_duplicates(PColumn col)
-    {
-        return SimpleSparseMatrixTraits<Int, 2>::check_col_duplicates(col);
-    }
-
-    static Matrix eye(size_t n)
-    {
-        Matrix cols{n};
-        for (Int i = 0; i < static_cast<Int>(n); ++i)
-            cols[i].emplace_back(i);
-        return cols;
-    }
+// Concrete Z_2 R traits. The shared superclass owns the at-rest matrix
+// representation and generic cached-column operations; each derived type fixes
+// one transient representation for the entire reduction or manipulation.
+template<class Int>
+struct SetRMatrixTraits : SimpleSparseMatrixTraits<Int, 2> {
+    using CachedColumn = SetColumn<Int>;
+    static constexpr ColumnRepr column_repr = ColumnRepr::Set;
 };
 
-// ---------------------------------------------------------------------------
-// Generic Z_2 RV trait: fused R + V working column (pair of WorkColT). Mirrors
-// SimpleRVMatrixTraits<Int,2>. The R part needs low(); the V part never does.
-// ---------------------------------------------------------------------------
-template<typename Int_, typename WorkColT>
-struct GenericRVMatrixTraits {
-    using Int = Int_;
+template<class Int>
+struct HeapRMatrixTraits : SimpleSparseMatrixTraits<Int, 2> {
+    using CachedColumn = HeapColumn<Int>;
+    static constexpr ColumnRepr column_repr = ColumnRepr::Heap;
+};
+
+template<class Int>
+struct FullRMatrixTraits : SimpleSparseMatrixTraits<Int, 2> {
+    using CachedColumn = FullColumn<Int>;
+    static constexpr ColumnRepr column_repr = ColumnRepr::Full;
+};
+
+template<class Int>
+struct BitTreeRMatrixTraits : SimpleSparseMatrixTraits<Int, 2> {
+    using CachedColumn = BitTreeColumn<Int>;
+    static constexpr ColumnRepr column_repr = ColumnRepr::BitTree;
+};
+
+// Fused R+V trait adapter. parallel_reduction sees the same interface as on the
+// R-only path; add_to_cached performs the coupled R and V operations in
+// lockstep. An empty R does not make the stored RV column null because its V
+// component remains meaningful.
+template<class RTraits>
+struct RVMatrixTraitsBase {
+    using RMatrixTraits = RTraits;
+    using Int = typename RMatrixTraits::Int;
     using Entry = Int;
 
     using Column = RVColumn<Int, 2>;
@@ -540,76 +489,116 @@ struct GenericRVMatrixTraits {
     using APColumn = std::atomic<PColumn>;
     using AMatrix = std::vector<APColumn>;
 
-    using CachedColumn = std::pair<WorkColT, WorkColT>;  // (R work, V work)
+    using ComponentCachedColumn = typename RMatrixTraits::CachedColumn;
+    using CachedColumn =
+            std::pair<ComponentCachedColumn, ComponentCachedColumn>;
+
+    static constexpr ColumnRepr column_repr = RMatrixTraits::column_repr;
 
     static bool is_zero(const Column* col) { return col->is_zero(); }
-    static bool is_zero(const CachedColumn& col) { return col.first.is_zero(); }
+    static bool is_zero(const Column& col) { return col.is_zero(); }
+    static bool is_zero(const CachedColumn& col)
+    {
+        return RMatrixTraits::is_zero(col.first);
+    }
 
     static Int low(const Column* col) { return col->low(); }
     static Int low(const Column& col) { return col.low(); }
-    static Int low(const CachedColumn& col) { return col.first.low(); }
+    static Int low(const CachedColumn& col)
+    {
+        return RMatrixTraits::low(col.first);
+    }
 
-    static size_t r_column_size(const Column& col) { return col.r_column.size(); }
-    static size_t v_column_size(const Column& col) { return col.v_column.size(); }
-    static size_t r_column_size(const CachedColumn& col) { return col.first.size(); }
-    static size_t v_column_size(const CachedColumn& col) { return col.second.size(); }
+    static size_t r_column_size(const Column& col)
+    {
+        return col.r_column.size();
+    }
+
+    static size_t v_column_size(const Column& col)
+    {
+        return col.v_column.size();
+    }
+
+    static size_t r_column_size(const CachedColumn& col)
+    {
+        return RMatrixTraits::r_column_size(col.first);
+    }
+
+    static size_t v_column_size(const CachedColumn& col)
+    {
+        return RMatrixTraits::r_column_size(col.second);
+    }
 
     static void reserve(CachedColumn& col, size_t n_rows)
     {
-        col.first.reserve(n_rows);
-        col.second.reserve(n_rows);
+        RMatrixTraits::reserve(col.first, n_rows);
+        RMatrixTraits::reserve(col.second, n_rows);
+    }
+
+    static void load_to_cache(const Column& col, CachedColumn& cached)
+    {
+        RMatrixTraits::load_to_cache(col.r_column, cached.first);
+        RMatrixTraits::load_to_cache(col.v_column, cached.second);
+    }
+
+    static void load_to_cache(const Column* col, CachedColumn& cached)
+    {
+        if (col)
+            load_to_cache(*col, cached);
+        else {
+            cached.first.clear();
+            cached.second.clear();
+        }
     }
 
     static void add_to_cached(const Column& pivot, CachedColumn& reduced)
     {
-        reduced.first.add(pivot.r_column);
-        reduced.second.add(pivot.v_column);
+        RMatrixTraits::add_to_cached(pivot.r_column, reduced.first);
+        RMatrixTraits::add_to_cached(pivot.v_column, reduced.second);
     }
 
-    static void add_to_cached(const Column* pivot, CachedColumn& reduced) { add_to_cached(*pivot, reduced); }
+    static void add_to_cached(const Column* pivot, CachedColumn& reduced)
+    {
+        if (pivot) add_to_cached(*pivot, reduced);
+    }
 
-    // Wrap a resolver-regenerated apparent R column as a stored column (see the
-    // apparent-resolver hook in parallel_reduction). RV: an apparent column is
-    // already reduced, so its V is the identity {col_idx}.
     static Column make_resolved(SparseColumn<Int>&& r, Int col_idx)
     {
-        return Column(std::move(r), typename Column::Column{col_idx});
+        return Column(
+                std::move(r), typename Column::Column{col_idx});
     }
 
-    static CachedColumn load_to_cache(const Column& col)
+    static PColumn load_from_cache(const CachedColumn& cached)
     {
-        CachedColumn c;
-        c.first.load(col.r_column);
-        c.second.load(col.v_column);
-        return c;
+        typename Column::Column r_column;
+        typename Column::Column v_column;
+        RMatrixTraits::load_from_cache(cached.first, r_column);
+        RMatrixTraits::load_from_cache(cached.second, v_column);
+        return new Column(std::move(r_column), std::move(v_column));
     }
 
-    static CachedColumn load_to_cache(Column* col)
-    {
-        CachedColumn c;
-        if (col) { c.first.load(col->r_column); c.second.load(col->v_column); }
-        return c;
-    }
-
-    static void load_to_cache(const Column* col, CachedColumn& c)
-    {
-        if (col) { c.first.load(col->r_column); c.second.load(col->v_column); }
-        else { c.first.clear(); c.second.clear(); }
-    }
-
-    static PColumn load_from_cache(const CachedColumn& col)
-    {
-        typename Column::Column rvec, vvec;
-        col.first.to_vector(rvec);
-        col.second.to_vector(vvec);
-        return new Column(std::move(rvec), std::move(vvec));
-    }
+    static auto& r_data(Column* col) { return col->r_column; }
 
     static std::string check_col_duplicates(PColumn col)
     {
-        return SimpleRVMatrixTraits<Int, 2>::check_col_duplicates(col);
+        if (col == nullptr) return "";
+        return RMatrixTraits::check_col_duplicates(&col->r_column)
+               + RMatrixTraits::check_col_duplicates(&col->v_column);
     }
 };
+
+template<class Int>
+struct SetRVMatrixTraits : RVMatrixTraitsBase<SetRMatrixTraits<Int>> {};
+
+template<class Int>
+struct HeapRVMatrixTraits : RVMatrixTraitsBase<HeapRMatrixTraits<Int>> {};
+
+template<class Int>
+struct FullRVMatrixTraits : RVMatrixTraitsBase<FullRMatrixTraits<Int>> {};
+
+template<class Int>
+struct BitTreeRVMatrixTraits
+    : RVMatrixTraitsBase<BitTreeRMatrixTraits<Int>> {};
 
 } // namespace oineus
 
