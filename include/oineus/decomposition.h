@@ -17,7 +17,6 @@
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "taskflow/taskflow.hpp"
@@ -558,77 +557,25 @@ namespace oineus {
 
     namespace detail {
 
-        // Runtime-selected working column for decomposition manipulation.
-        // Matrix columns stay as sorted vectors at rest; repeated XORs are
-        // performed in the representation selected by ReductionParams.
-        template<class Int> class ManipulationColumn {
-            using Storage = std::variant<SetColumn<Int>, HeapColumn<Int>,
-                                         FullColumn<Int>, BitTreeColumn<Int>>;
-            Storage data_;
-
-        public:
-            explicit ManipulationColumn(ColumnRepr repr)
-            {
-                switch (repr) {
-                case ColumnRepr::Set:
-                    data_.template emplace<SetColumn<Int>>();
-                    break;
-                case ColumnRepr::Heap:
-                    data_.template emplace<HeapColumn<Int>>();
-                    break;
-                case ColumnRepr::Full:
-                    data_.template emplace<FullColumn<Int>>();
-                    break;
-                case ColumnRepr::BitTree:
-                    data_.template emplace<BitTreeColumn<Int>>();
-                    break;
-                }
-            }
-
-            void reserve(size_t n_rows)
-            {
-                std::visit([&](auto& col) { col.reserve(n_rows); }, data_);
-            }
-
-            void load(const SparseColumn<Int>& col)
-            {
-                std::visit([&](auto& work) { work.load(col); }, data_);
-            }
-
-            void add(const SparseColumn<Int>& col)
-            {
-                std::visit([&](auto& work) { work.add(col); }, data_);
-            }
-
-            bool is_zero() const
-            {
-                return std::visit([](const auto& col) { return col.is_zero(); },
-                                  data_);
-            }
-
-            Int low() const
-            {
-                return std::visit([](const auto& col) { return col.low(); },
-                                  data_);
-            }
-
-            void to_vector(SparseColumn<Int>& out) const
-            {
-                std::visit([&](const auto& col) { col.to_vector(out); }, data_);
-            }
+        template<class T> struct TypeTag {
+            using type = T;
         };
 
-        template<class Int> struct ManipulationWorkspace {
-            ManipulationColumn<Int> r_work;
-            ManipulationColumn<Int> v_work;
-            SparseColumn<Int> r_materialized;
-            SparseColumn<Int> v_materialized;
+        // Matrix columns stay as sorted vectors at rest. The concrete traits
+        // fix one transient representation for this whole manipulation.
+        template<class RTraits> struct ManipulationScratch {
+            using CachedColumn = typename RTraits::CachedColumn;
+            using Column = typename RTraits::Column;
 
-            ManipulationWorkspace(ColumnRepr repr, size_t n_rows)
-                : r_work(repr), v_work(repr)
+            CachedColumn r_work;
+            CachedColumn v_work;
+            Column r_materialized;
+            Column v_materialized;
+
+            explicit ManipulationScratch(size_t n_rows)
             {
-                r_work.reserve(n_rows);
-                v_work.reserve(n_rows);
+                RTraits::reserve(r_work, n_rows);
+                RTraits::reserve(v_work, n_rows);
             }
         };
 
@@ -662,6 +609,22 @@ namespace oineus {
                                     typename FullRVTraits::AMatrix>);
         static_assert(std::is_same_v<typename SetRVTraits::AMatrix,
                                     typename BitTreeRVTraits::AMatrix>);
+
+        template<class F>
+        static decltype(auto) dispatch_r_traits_(ColumnRepr column_repr, F&& f)
+        {
+            switch (column_repr) {
+            case ColumnRepr::Set:
+                return std::forward<F>(f)(detail::TypeTag<SetRTraits>{});
+            case ColumnRepr::Heap:
+                return std::forward<F>(f)(detail::TypeTag<HeapRTraits>{});
+            case ColumnRepr::Full:
+                return std::forward<F>(f)(detail::TypeTag<FullRTraits>{});
+            case ColumnRepr::BitTree:
+                return std::forward<F>(f)(detail::TypeTag<BitTreeRTraits>{});
+            }
+            throw std::runtime_error("unknown column representation");
+        }
 
         // data
         MatrixData d_data;
@@ -1779,31 +1742,34 @@ namespace oineus {
                                         size_t col, std::vector<Int>& pivots,
                                         long long& n_add_red,
                                         long long& n_add_mir);
-        void
+        template<class RTraits> void
         reduce_column_with_pivots_(MatrixData& red, MatrixData& mir, size_t col,
                                    std::vector<Int>& pivots,
-                                   detail::ManipulationColumn<Int>& red_work,
-                                   detail::ManipulationColumn<Int>& mir_work,
+                                   typename RTraits::CachedColumn& red_work,
+                                   typename RTraits::CachedColumn& mir_work,
                                    long long& n_add_red, long long& n_add_mir);
 
         // Internal manipulation entry points share one pair of working columns
         // across a whole vineyard or move schedule.
-        void transpose_impl_(size_t i, VineyardsStats& stats,
-                             int n_threads,
+        template<class RTraits>
+        void transpose_impl_(size_t i, VineyardsStats& stats, int n_threads,
                              MatrixTransposeStrategy transpose_strategy,
-                             detail::ManipulationWorkspace<Int>& workspace);
+                             detail::ManipulationScratch<RTraits>& scratch);
+        template<class RTraits>
         void move_impl_(size_t i, size_t j, MoveSchedulesStats& stats,
                         int n_threads,
                         MatrixTransposeStrategy transpose_strategy,
-                        detail::ManipulationWorkspace<Int>& workspace);
-        void move_right_impl_(size_t i, size_t j,
-                              MoveSchedulesStats& stats, int n_threads,
+                        detail::ManipulationScratch<RTraits>& scratch);
+        template<class RTraits>
+        void move_right_impl_(size_t i, size_t j, MoveSchedulesStats& stats,
+                              int n_threads,
                               MatrixTransposeStrategy transpose_strategy,
-                              detail::ManipulationWorkspace<Int>& workspace);
+                              detail::ManipulationScratch<RTraits>& scratch);
+        template<class RTraits>
         void move_left_impl_(size_t i, size_t j, MoveSchedulesStats& stats,
                              int n_threads,
                              MatrixTransposeStrategy transpose_strategy,
-                             detail::ManipulationWorkspace<Int>& workspace);
+                             detail::ManipulationScratch<RTraits>& scratch);
 
         // Implementation shared by the public pure-permutation update and the
         // survivor-to-front phase of the general update.
@@ -1811,12 +1777,18 @@ namespace oineus {
                 const std::vector<size_t>& new_to_old, bool use_clearing,
                 bool ensure_V_triangular, WarmStartsStats& stats,
                 ColumnRepr column_repr = ColumnRepr::BitTree);
+        template<class RTraits> void update_with_permutation_impl_(
+                const std::vector<size_t>& new_to_old, bool use_clearing,
+                bool ensure_V_triangular, WarmStartsStats& stats,
+                detail::ManipulationScratch<RTraits>& scratch);
 
         // Final warm reduction of R, mirroring operations into V. This
         // implementation admits Bauer's basis replacement only when V is
         // upper-triangular, which certifies that the replacement preserves a
         // basis.
-        void rereduce_warm_(bool use_clearing, ColumnRepr column_repr,
+        template<class RTraits>
+        void rereduce_warm_(bool use_clearing,
+                            detail::ManipulationScratch<RTraits>& scratch,
                             long long& n_add_r, long long& n_add_v,
                             long long& n_cleared);
 
@@ -1866,13 +1838,14 @@ namespace oineus {
         // col_swap_external swaps a matrix column with an external donor
         // column. row_swap_adjacent: swap rows i, i+1 of m, touching only
         // columns the index says contain those rows.
+        template<class RTraits>
         static void col_add_indexed_(MatrixData& m, MatrixData& ri, size_t dst,
                                      const IntSparseColumn& src_col,
-                                     detail::ManipulationColumn<Int>& work,
+                                     typename RTraits::CachedColumn& work,
                                      IntSparseColumn& materialized);
-        static void
+        template<class RTraits> static void
         store_indexed_work_(MatrixData& m, MatrixData& ri, size_t dst,
-                            const detail::ManipulationColumn<Int>& work,
+                            const typename RTraits::CachedColumn& work,
                             IntSparseColumn& materialized);
         static void col_swap_indexed_(MatrixData& m, MatrixData& ri, size_t a,
                                       size_t b);
@@ -2705,38 +2678,43 @@ namespace oineus {
             std::vector<Int>& pivots, long long& n_add_red,
             long long& n_add_mir)
     {
-        detail::ManipulationWorkspace<Int> workspace(col_repr_, n_rows);
-        reduce_column_with_pivots_(red, mir, col, pivots, workspace.r_work,
-                                   workspace.v_work, n_add_red, n_add_mir);
+        dispatch_r_traits_(col_repr_, [&](auto tag) {
+            using RTraits = typename decltype(tag)::type;
+            detail::ManipulationScratch<RTraits> scratch(n_rows);
+            reduce_column_with_pivots_<RTraits>(red, mir, col, pivots,
+                                                scratch.r_work, scratch.v_work,
+                                                n_add_red, n_add_mir);
+        });
     }
 
-    template<class Int> void VRUDecomposition<Int>::reduce_column_with_pivots_(
+    template<class Int> template<class RTraits>
+    void VRUDecomposition<Int>::reduce_column_with_pivots_(
             MatrixData& red, MatrixData& mir, size_t col,
-            std::vector<Int>& pivots, detail::ManipulationColumn<Int>& red_work,
-            detail::ManipulationColumn<Int>& mir_work, long long& n_add_red,
+            std::vector<Int>& pivots, typename RTraits::CachedColumn& red_work,
+            typename RTraits::CachedColumn& mir_work, long long& n_add_red,
             long long& n_add_mir)
     {
-        red_work.load(red[col]);
-        mir_work.load(mir[col]);
+        RTraits::load_to_cache(red[col], red_work);
+        RTraits::load_to_cache(mir[col], mir_work);
         // Standard left-to-right reduction of a single column against the
         // current pivot state. When col shares its low with an earlier pivot
         // column, add that column (and its mirror) and repeat; the low
         // strictly decreases each step, so this terminates.
-        while (not red_work.is_zero()) {
-            Int lo = red_work.low();
+        while (not RTraits::is_zero(red_work)) {
+            Int lo = RTraits::low(red_work);
             Int piv = pivots[lo];
             if (piv == -1) {
                 pivots[lo] = static_cast<Int>(col); // fresh pivot for this row
                 break;
             }
             if (static_cast<size_t>(piv) == col) break; // already owns this low
-            red_work.add(red[piv]);
+            RTraits::add_to_cached(red[piv], red_work);
             ++n_add_red;
-            mir_work.add(mir[piv]);
+            RTraits::add_to_cached(mir[piv], mir_work);
             ++n_add_mir;
         }
-        red_work.to_vector(red[col]);
-        mir_work.to_vector(mir[col]);
+        RTraits::load_from_cache(red_work, red[col]);
+        RTraits::load_from_cache(mir_work, mir[col]);
     }
 
     template<class Int>
@@ -2833,23 +2811,24 @@ namespace oineus {
         if (it != lst.end() and *it == c) lst.erase(it);
     }
 
-    template<class Int> void VRUDecomposition<Int>::col_add_indexed_(
+    template<class Int> template<class RTraits>
+    void VRUDecomposition<Int>::col_add_indexed_(
             MatrixData& m, MatrixData& ri, size_t dst,
             const IntSparseColumn& src_col,
-            detail::ManipulationColumn<Int>& work,
-            IntSparseColumn& materialized)
+            typename RTraits::CachedColumn& work, IntSparseColumn& materialized)
     {
-        work.load(m[dst]);
-        work.add(src_col);
-        store_indexed_work_(m, ri, dst, work, materialized);
+        RTraits::load_to_cache(m[dst], work);
+        RTraits::add_to_cached(src_col, work);
+        store_indexed_work_<RTraits>(m, ri, dst, work, materialized);
     }
 
-    template<class Int> void VRUDecomposition<Int>::store_indexed_work_(
+    template<class Int> template<class RTraits>
+    void VRUDecomposition<Int>::store_indexed_work_(
             MatrixData& m, MatrixData& ri, size_t dst,
-            const detail::ManipulationColumn<Int>& work,
+            const typename RTraits::CachedColumn& work,
             IntSparseColumn& materialized)
     {
-        work.to_vector(materialized);
+        RTraits::load_from_cache(work, materialized);
 
         const Int cdst = static_cast<Int>(dst);
         // Toggle row-incidence entries on the exact support delta. In
@@ -3078,9 +3057,13 @@ namespace oineus {
             stats.vineyards.nnz_r_before = matrix_nnz_(r_data);
             stats.vineyards.nnz_v_before = matrix_nnz_(v_data);
         }
-        detail::ManipulationWorkspace<Int> workspace(column_repr, n_rows);
-        transpose_impl_(i, stats.vineyards, params.n_threads,
-                        params.vineyards.transpose_strategy, workspace);
+        dispatch_r_traits_(column_repr, [&](auto tag) {
+            using RTraits = typename decltype(tag)::type;
+            detail::ManipulationScratch<RTraits> scratch(n_rows);
+            transpose_impl_<RTraits>(i, stats.vineyards, params.n_threads,
+                                     params.vineyards.transpose_strategy,
+                                     scratch);
+        });
         if (stats.collect_nnz) {
             stats.vineyards.nnz_r_after = matrix_nnz_(r_data);
             stats.vineyards.nnz_v_after = matrix_nnz_(v_data);
@@ -3089,10 +3072,11 @@ namespace oineus {
         stats.refresh_legacy(stats.vineyards);
     }
 
-    template<class Int> void VRUDecomposition<Int>::transpose_impl_(
+    template<class Int> template<class RTraits>
+    void VRUDecomposition<Int>::transpose_impl_(
             size_t i, VineyardsStats& stats, int n_threads,
             MatrixTransposeStrategy transpose_strategy,
-            detail::ManipulationWorkspace<Int>& workspace)
+            detail::ManipulationScratch<RTraits>& scratch)
     {
         check_manip_preconditions_("transpose");
 
@@ -3134,13 +3118,13 @@ namespace oineus {
         };
 
         auto add_r = [&](size_t src, size_t dst) {
-            col_add_indexed_(r_data, ri_r_, dst, r_data[src], workspace.r_work,
-                             workspace.r_materialized);
+            col_add_indexed_<RTraits>(r_data, ri_r_, dst, r_data[src],
+                                      scratch.r_work, scratch.r_materialized);
             ++n_add_r;
         };
         auto add_v = [&](size_t src, size_t dst) {
-            col_add_indexed_(v_data, ri_v_, dst, v_data[src], workspace.v_work,
-                             workspace.v_materialized);
+            col_add_indexed_<RTraits>(v_data, ri_v_, dst, v_data[src],
+                                      scratch.v_work, scratch.v_materialized);
             ++n_add_v;
         };
 
@@ -3273,27 +3257,30 @@ namespace oineus {
         // key[p] = target position of the cell currently at position p.
         // Initially position p holds old cell p, whose target is old_to_new[p].
         std::vector<size_t> key = invert_perm(new_to_old);
-        detail::ManipulationWorkspace<Int> workspace(column_repr, n_rows);
 
         // Bubble sort key to ascending via adjacent transpositions; the number
         // of swaps equals the number of inversions (Kendall tau), which is
         // optimal for adjacent transpositions. O(n^2) scan is acceptable for a
         // vineyards baseline (the paper notes vineyards is inherently O(m^2)).
         size_t count = 0;
-        bool changed = true;
-        while (changed) {
-            changed = false;
-            for (size_t p = 0; p + 1 < n; ++p) {
-                if (key[p] > key[p + 1]) {
-                    transpose_impl_(p, stats.vineyards, params.n_threads,
-                                    params.vineyards.transpose_strategy,
-                                    workspace);
-                    std::swap(key[p], key[p + 1]);
-                    ++count;
-                    changed = true;
+        dispatch_r_traits_(column_repr, [&](auto tag) {
+            using RTraits = typename decltype(tag)::type;
+            detail::ManipulationScratch<RTraits> scratch(n_rows);
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                for (size_t p = 0; p + 1 < n; ++p) {
+                    if (key[p] > key[p + 1]) {
+                        transpose_impl_<RTraits>(
+                                p, stats.vineyards, params.n_threads,
+                                params.vineyards.transpose_strategy, scratch);
+                        std::swap(key[p], key[p + 1]);
+                        ++count;
+                        changed = true;
+                    }
                 }
             }
-        }
+        });
 
         if (stats.collect_nnz) {
             stats.vineyards.nnz_r_after = matrix_nnz_(r_data);
@@ -3328,10 +3315,13 @@ namespace oineus {
             stats.move_schedules.nnz_v_before = matrix_nnz_(v_data);
         }
         if (i != j) {
-            detail::ManipulationWorkspace<Int> workspace(column_repr, n_rows);
-            move_right_impl_(i, j, stats.move_schedules, params.n_threads,
-                             params.move_schedules.transpose_strategy,
-                             workspace);
+            dispatch_r_traits_(column_repr, [&](auto tag) {
+                using RTraits = typename decltype(tag)::type;
+                detail::ManipulationScratch<RTraits> scratch(n_rows);
+                move_right_impl_<RTraits>(
+                        i, j, stats.move_schedules, params.n_threads,
+                        params.move_schedules.transpose_strategy, scratch);
+            });
         }
         if (stats.collect_nnz) {
             stats.move_schedules.nnz_r_after = matrix_nnz_(r_data);
@@ -3341,10 +3331,11 @@ namespace oineus {
         stats.refresh_legacy(stats.move_schedules);
     }
 
-    template<class Int> void VRUDecomposition<Int>::move_right_impl_(
+    template<class Int> template<class RTraits>
+    void VRUDecomposition<Int>::move_right_impl_(
             size_t i, size_t j, MoveSchedulesStats& stats, int n_threads,
             MatrixTransposeStrategy transpose_strategy,
-            detail::ManipulationWorkspace<Int>& workspace)
+            detail::ManipulationScratch<RTraits>& scratch)
     {
         check_manip_preconditions_("move_right");
         if (i == j) return;
@@ -3370,8 +3361,8 @@ namespace oineus {
             // realizes one move as fully maintained adjacent transpositions.
             VineyardsStats vineyard_stats;
             for (size_t p = i; p < j; ++p)
-                transpose_impl_(p, vineyard_stats, n_threads,
-                                transpose_strategy, workspace);
+                transpose_impl_<RTraits>(p, vineyard_stats, n_threads,
+                                         transpose_strategy, scratch);
             stats.n_column_additions_r
                     += vineyard_stats.n_column_additions_r;
             stats.n_column_additions_v
@@ -3465,21 +3456,21 @@ namespace oineus {
                 if (replace_donor) {
                     col_swap_external_indexed_(r_data, ri_r_, c, donor_r);
                     col_swap_external_indexed_(v_data, ri_v_, c, donor_v);
-                    col_add_indexed_(r_data, ri_r_, c, donor_r,
-                                     workspace.r_work,
-                                     workspace.r_materialized);
-                    col_add_indexed_(v_data, ri_v_, c, donor_v,
-                                     workspace.v_work,
-                                     workspace.v_materialized);
+                    col_add_indexed_<RTraits>(r_data, ri_r_, c, donor_r,
+                                              scratch.r_work,
+                                              scratch.r_materialized);
+                    col_add_indexed_<RTraits>(v_data, ri_v_, c, donor_v,
+                                              scratch.v_work,
+                                              scratch.v_materialized);
                     donor_low = donor_r.empty() ? Int(-1) : donor_r.back();
                 }
                 else {
-                    col_add_indexed_(r_data, ri_r_, c, donor_r,
-                                     workspace.r_work,
-                                     workspace.r_materialized);
-                    col_add_indexed_(v_data, ri_v_, c, donor_v,
-                                     workspace.v_work,
-                                     workspace.v_materialized);
+                    col_add_indexed_<RTraits>(r_data, ri_r_, c, donor_r,
+                                              scratch.r_work,
+                                              scratch.r_materialized);
+                    col_add_indexed_<RTraits>(v_data, ri_v_, c, donor_v,
+                                              scratch.v_work,
+                                              scratch.v_materialized);
                 }
                 ++n_add_r;
                 ++n_add_v;
@@ -3569,10 +3560,13 @@ namespace oineus {
             stats.move_schedules.nnz_v_before = matrix_nnz_(v_data);
         }
         if (i != j) {
-            detail::ManipulationWorkspace<Int> workspace(column_repr, n_rows);
-            move_left_impl_(i, j, stats.move_schedules, params.n_threads,
-                            params.move_schedules.transpose_strategy,
-                            workspace);
+            dispatch_r_traits_(column_repr, [&](auto tag) {
+                using RTraits = typename decltype(tag)::type;
+                detail::ManipulationScratch<RTraits> scratch(n_rows);
+                move_left_impl_<RTraits>(
+                        i, j, stats.move_schedules, params.n_threads,
+                        params.move_schedules.transpose_strategy, scratch);
+            });
         }
         if (stats.collect_nnz) {
             stats.move_schedules.nnz_r_after = matrix_nnz_(r_data);
@@ -3582,10 +3576,11 @@ namespace oineus {
         stats.refresh_legacy(stats.move_schedules);
     }
 
-    template<class Int> void VRUDecomposition<Int>::move_left_impl_(
+    template<class Int> template<class RTraits>
+    void VRUDecomposition<Int>::move_left_impl_(
             size_t i, size_t j, MoveSchedulesStats& stats, int n_threads,
             MatrixTransposeStrategy transpose_strategy,
-            detail::ManipulationWorkspace<Int>& workspace)
+            detail::ManipulationScratch<RTraits>& scratch)
     {
         check_manip_preconditions_("move_left");
         if (i == j) return;
@@ -3611,8 +3606,8 @@ namespace oineus {
             // realizes one move as fully maintained adjacent transpositions.
             VineyardsStats vineyard_stats;
             for (size_t p = i; p > j; --p)
-                transpose_impl_(p - 1, vineyard_stats, n_threads,
-                                transpose_strategy, workspace);
+                transpose_impl_<RTraits>(p - 1, vineyard_stats, n_threads,
+                                         transpose_strategy, scratch);
             stats.n_column_additions_r
                     += vineyard_stats.n_column_additions_r;
             stats.n_column_additions_v
@@ -3675,12 +3670,12 @@ namespace oineus {
             ++n_queries;
             if (active_v_rows.count(static_cast<Int>(k))) {
                 if (not moved_column_cached) {
-                    workspace.r_work.load(r_data[i]);
-                    workspace.v_work.load(v_data[i]);
+                    RTraits::load_to_cache(r_data[i], scratch.r_work);
+                    RTraits::load_to_cache(v_data[i], scratch.v_work);
                     moved_column_cached = true;
                 }
-                workspace.r_work.add(r_data[k]);
-                workspace.v_work.add(v_data[k]);
+                RTraits::add_to_cached(r_data[k], scratch.r_work);
+                RTraits::add_to_cached(v_data[k], scratch.v_work);
                 // The matrix row index is intentionally updated only once
                 // below. Track the queried interval locally while the selected
                 // working column remains cached.
@@ -3698,10 +3693,10 @@ namespace oineus {
             }
         }
         if (moved_column_cached) {
-            store_indexed_work_(r_data, ri_r_, i, workspace.r_work,
-                                workspace.r_materialized);
-            store_indexed_work_(v_data, ri_v_, i, workspace.v_work,
-                                workspace.v_materialized);
+            store_indexed_work_<RTraits>(r_data, ri_r_, i, scratch.r_work,
+                                         scratch.r_materialized);
+            store_indexed_work_<RTraits>(v_data, ri_v_, i, scratch.v_work,
+                                         scratch.v_materialized);
         }
 
         Timer perm_timer;
@@ -3732,10 +3727,12 @@ namespace oineus {
             size_t cached_dst = no_cached_column;
             auto flush_cached = [&]() {
                 if (cached_dst == no_cached_column) return;
-                store_indexed_work_(r_data, ri_r_, cached_dst, workspace.r_work,
-                                    workspace.r_materialized);
-                store_indexed_work_(v_data, ri_v_, cached_dst, workspace.v_work,
-                                    workspace.v_materialized);
+                store_indexed_work_<RTraits>(r_data, ri_r_, cached_dst,
+                                             scratch.r_work,
+                                             scratch.r_materialized);
+                store_indexed_work_<RTraits>(v_data, ri_v_, cached_dst,
+                                             scratch.v_work,
+                                             scratch.v_materialized);
                 cached_dst = no_cached_column;
             };
             while (work.size() > 1) {
@@ -3751,19 +3748,19 @@ namespace oineus {
                 if (cached_dst != no_cached_column and cached_dst != dst)
                     flush_cached();
                 if (cached_dst == no_cached_column) {
-                    workspace.r_work.load(r_data[dst]);
-                    workspace.v_work.load(v_data[dst]);
+                    RTraits::load_to_cache(r_data[dst], scratch.r_work);
+                    RTraits::load_to_cache(v_data[dst], scratch.v_work);
                     cached_dst = dst;
                 }
                 work.erase(right);
-                workspace.r_work.add(r_data[src]);
-                workspace.v_work.add(v_data[src]);
+                RTraits::add_to_cached(r_data[src], scratch.r_work);
+                RTraits::add_to_cached(v_data[src], scratch.v_work);
                 ++n_add_r;
                 ++n_add_v;
                 n_scanned += static_cast<long long>(r_data[src].size()
                                                     + v_data[src].size());
-                if (not workspace.r_work.is_zero())
-                    work.emplace(workspace.r_work.low(), dst);
+                if (not RTraits::is_zero(scratch.r_work))
+                    work.emplace(RTraits::low(scratch.r_work), dst);
             }
             flush_cached();
         };
@@ -3839,9 +3836,13 @@ namespace oineus {
             stats.move_schedules.nnz_v_before = matrix_nnz_(v_data);
         }
         if (i != j) {
-            detail::ManipulationWorkspace<Int> workspace(column_repr, n_rows);
-            move_impl_(i, j, stats.move_schedules, params.n_threads,
-                       params.move_schedules.transpose_strategy, workspace);
+            dispatch_r_traits_(column_repr, [&](auto tag) {
+                using RTraits = typename decltype(tag)::type;
+                detail::ManipulationScratch<RTraits> scratch(n_rows);
+                move_impl_<RTraits>(
+                        i, j, stats.move_schedules, params.n_threads,
+                        params.move_schedules.transpose_strategy, scratch);
+            });
         }
         if (stats.collect_nnz) {
             stats.move_schedules.nnz_r_after = matrix_nnz_(r_data);
@@ -3851,17 +3852,18 @@ namespace oineus {
         stats.refresh_legacy(stats.move_schedules);
     }
 
-    template<class Int> void VRUDecomposition<Int>::move_impl_(
+    template<class Int> template<class RTraits>
+    void VRUDecomposition<Int>::move_impl_(
             size_t i, size_t j, MoveSchedulesStats& stats, int n_threads,
             MatrixTransposeStrategy transpose_strategy,
-            detail::ManipulationWorkspace<Int>& workspace)
+            detail::ManipulationScratch<RTraits>& scratch)
     {
         if (i < j)
-            move_right_impl_(
-                    i, j, stats, n_threads, transpose_strategy, workspace);
+            move_right_impl_<RTraits>(i, j, stats, n_threads,
+                                      transpose_strategy, scratch);
         else if (i > j)
-            move_left_impl_(
-                    i, j, stats, n_threads, transpose_strategy, workspace);
+            move_left_impl_<RTraits>(i, j, stats, n_threads, transpose_strategy,
+                                     scratch);
     }
 
     template<class Int> size_t VRUDecomposition<Int>::apply_move_schedule(
@@ -3945,7 +3947,6 @@ namespace oineus {
                   size_t(0)); // pos[p] = old cell at position p
         std::iota(cur.begin(), cur.end(),
                   size_t(0)); // cur[o] = position of old cell o
-        detail::ManipulationWorkspace<Int> workspace(column_repr, n_rows);
         stats.move_schedules.initial_footrule = footrule(pos);
 
         double schedule_seconds = schedule_timer.elapsed();
@@ -3972,176 +3973,175 @@ namespace oineus {
         };
 
         size_t n_moves_done = 0;
-        if (params.move_schedules.strategy
-            == MoveScheduleStrategy::AscendingTarget) {
-            Timer strategy_timer;
-            std::sort(movable.begin(), movable.end(),
-                      [&](size_t a, size_t b) {
-                          return old_to_new[a] < old_to_new[b];
-                      });
-            schedule_seconds += strategy_timer.elapsed();
-            for (size_t cell: movable) {
-                Timer choice_timer;
-                const size_t target_position = old_to_new[cell];
-                const size_t source = cur[cell];
-                size_t target;
-                if (target_position == 0) {
-                    target = 0;
-                }
-                else {
-                    const size_t predecessor
-                            = cur[new_to_old[target_position - 1]];
-                    target = source > predecessor ? predecessor + 1
-                                                  : predecessor;
-                }
-                schedule_seconds += choice_timer.elapsed();
-                if (source == target) continue;
-                move_impl_(source, target, stats.move_schedules,
-                           params.n_threads,
-                           params.move_schedules.transpose_strategy, workspace);
-                ++n_moves_done;
-                Timer bookkeeping_timer;
-                apply_position_move(source, target);
-                schedule_seconds += bookkeeping_timer.elapsed();
-            }
-        }
-        else {
-            // Piekenbrock-Perea's cost-aware heuristic. For every non-anchor
-            // symbol, form the closest move that can add it to the maintained
-            // common subsequence. Choose the move whose resulting permutation
-            // has minimum Spearman footrule distance to the target.
-            std::vector<size_t> previous_anchor(n, n);
-            std::vector<size_t> next_anchor(n, n);
-            std::vector<long long> shift_left_prefix(n + 1, 0);
-            std::vector<long long> shift_right_prefix(n + 1, 0);
-            long long current_cost
-                    = static_cast<long long>(footrule(pos));
-            while (not movable.empty()) {
-                Timer choice_timer;
-                for (const auto& window: active_windows) {
-                    const size_t lo = window.first;
-                    const size_t hi = window.second;
-                    size_t previous = n;
-                    for (size_t target = lo; target <= hi; ++target) {
-                        previous_anchor[target] = previous;
-                        const size_t cell = new_to_old[target];
-                        if (is_anchor[cell]) previous = cell;
-                    }
-                    size_t next = n;
-                    for (size_t target = hi + 1; target-- > lo;) {
-                        next_anchor[target] = next;
-                        const size_t cell = new_to_old[target];
-                        if (is_anchor[cell]) next = cell;
-                    }
-
-                    shift_left_prefix[lo] = 0;
-                    shift_right_prefix[lo] = 0;
-                    for (size_t p = lo; p <= hi; ++p) {
-                        const size_t target = old_to_new[pos[p]];
-                        const long long old_distance
-                                = static_cast<long long>(
-                                        p > target ? p - target
-                                                   : target - p);
-                        const size_t left_position = p == 0 ? 0 : p - 1;
-                        const long long left_distance
-                                = static_cast<long long>(
-                                        left_position > target
-                                                ? left_position - target
-                                                : target - left_position);
-                        const size_t right_position = p + 1;
-                        const long long right_distance
-                                = static_cast<long long>(
-                                        right_position > target
-                                                ? right_position - target
-                                                : target - right_position);
-                        shift_left_prefix[p + 1]
-                                = shift_left_prefix[p]
-                                  + left_distance - old_distance;
-                        shift_right_prefix[p + 1]
-                                = shift_right_prefix[p]
-                                  + right_distance - old_distance;
-                    }
-                }
-
-                size_t best_index = movable.size();
-                size_t best_source = n;
-                size_t best_target = n;
-                long long best_cost = std::numeric_limits<long long>::max();
-
-                for (size_t index = 0; index < movable.size(); ++index) {
-                    const size_t cell = movable[index];
-                    const size_t source = cur[cell];
+        dispatch_r_traits_(column_repr, [&](auto tag) {
+            using RTraits = typename decltype(tag)::type;
+            detail::ManipulationScratch<RTraits> scratch(n_rows);
+            if (params.move_schedules.strategy
+                == MoveScheduleStrategy::AscendingTarget) {
+                Timer strategy_timer;
+                std::sort(movable.begin(), movable.end(),
+                          [&](size_t a, size_t b) {
+                              return old_to_new[a] < old_to_new[b];
+                          });
+                schedule_seconds += strategy_timer.elapsed();
+                for (size_t cell: movable) {
+                    Timer choice_timer;
                     const size_t target_position = old_to_new[cell];
-                    const size_t lower = previous_anchor[target_position];
-                    const size_t upper = next_anchor[target_position];
+                    const size_t source = cur[cell];
                     size_t target;
-                    if (lower == n) {
-                        target = cur[upper];
-                    }
-                    else if (upper == n) {
-                        target = cur[lower];
-                    }
-                    else if (source < cur[lower]) {
-                        target = cur[lower];
-                    }
-                    else if (source > cur[upper]) {
-                        target = cur[upper];
-                    }
+                    if (target_position == 0) { target = 0; }
                     else {
-                        throw std::runtime_error(
-                                "apply_move_schedule: non-LIS cell already "
-                                "lies between its anchors");
+                        const size_t predecessor
+                                = cur[new_to_old[target_position - 1]];
+                        target = source > predecessor ? predecessor + 1
+                                                      : predecessor;
                     }
-
-                    const size_t desired = old_to_new[cell];
-                    const long long old_moved_distance
-                            = static_cast<long long>(
-                                    source > desired ? source - desired
-                                                     : desired - source);
-                    const long long new_moved_distance
-                            = static_cast<long long>(
-                                    target > desired ? target - desired
-                                                     : desired - target);
-                    long long candidate_cost
-                            = current_cost - old_moved_distance
-                              + new_moved_distance;
-                    if (source < target) {
-                        candidate_cost
-                                += shift_left_prefix[target + 1]
-                                   - shift_left_prefix[source + 1];
-                    }
-                    else {
-                        candidate_cost
-                                += shift_right_prefix[source]
-                                   - shift_right_prefix[target];
-                    }
-                    if (candidate_cost < best_cost) {
-                        best_index = index;
-                        best_source = source;
-                        best_target = target;
-                        best_cost = candidate_cost;
-                    }
+                    schedule_seconds += choice_timer.elapsed();
+                    if (source == target) continue;
+                    move_impl_<RTraits>(
+                            source, target, stats.move_schedules,
+                            params.n_threads,
+                            params.move_schedules.transpose_strategy, scratch);
+                    ++n_moves_done;
+                    Timer bookkeeping_timer;
+                    apply_position_move(source, target);
+                    schedule_seconds += bookkeeping_timer.elapsed();
                 }
-                stats.move_schedules.n_candidate_scores
-                        += static_cast<long long>(movable.size());
-                schedule_seconds += choice_timer.elapsed();
-
-                const size_t cell = movable[best_index];
-                move_impl_(best_source, best_target, stats.move_schedules,
-                           params.n_threads,
-                           params.move_schedules.transpose_strategy,
-                           workspace);
-                ++n_moves_done;
-
-                Timer bookkeeping_timer;
-                apply_position_move(best_source, best_target);
-                current_cost = best_cost;
-                is_anchor[cell] = 1;
-                movable.erase(movable.begin()
-                              + static_cast<std::ptrdiff_t>(best_index));
-                schedule_seconds += bookkeeping_timer.elapsed();
             }
-        }
+            else {
+                // Piekenbrock-Perea's cost-aware heuristic. For every
+                // non-anchor symbol, form the closest move that can add it to
+                // the maintained common subsequence. Choose the move whose
+                // resulting permutation has minimum Spearman footrule distance
+                // to the target.
+                std::vector<size_t> previous_anchor(n, n);
+                std::vector<size_t> next_anchor(n, n);
+                std::vector<long long> shift_left_prefix(n + 1, 0);
+                std::vector<long long> shift_right_prefix(n + 1, 0);
+                long long current_cost = static_cast<long long>(footrule(pos));
+                while (not movable.empty()) {
+                    Timer choice_timer;
+                    for (const auto& window: active_windows) {
+                        const size_t lo = window.first;
+                        const size_t hi = window.second;
+                        size_t previous = n;
+                        for (size_t target = lo; target <= hi; ++target) {
+                            previous_anchor[target] = previous;
+                            const size_t cell = new_to_old[target];
+                            if (is_anchor[cell]) previous = cell;
+                        }
+                        size_t next = n;
+                        for (size_t target = hi + 1; target-- > lo;) {
+                            next_anchor[target] = next;
+                            const size_t cell = new_to_old[target];
+                            if (is_anchor[cell]) next = cell;
+                        }
+
+                        shift_left_prefix[lo] = 0;
+                        shift_right_prefix[lo] = 0;
+                        for (size_t p = lo; p <= hi; ++p) {
+                            const size_t target = old_to_new[pos[p]];
+                            const long long old_distance
+                                    = static_cast<long long>(
+                                            p > target ? p - target
+                                                       : target - p);
+                            const size_t left_position = p == 0 ? 0 : p - 1;
+                            const long long left_distance
+                                    = static_cast<long long>(
+                                            left_position > target
+                                                    ? left_position - target
+                                                    : target - left_position);
+                            const size_t right_position = p + 1;
+                            const long long right_distance
+                                    = static_cast<long long>(
+                                            right_position > target
+                                                    ? right_position - target
+                                                    : target - right_position);
+                            shift_left_prefix[p + 1] = shift_left_prefix[p]
+                                                       + left_distance
+                                                       - old_distance;
+                            shift_right_prefix[p + 1] = shift_right_prefix[p]
+                                                        + right_distance
+                                                        - old_distance;
+                        }
+                    }
+
+                    size_t best_index = movable.size();
+                    size_t best_source = n;
+                    size_t best_target = n;
+                    long long best_cost = std::numeric_limits<long long>::max();
+
+                    for (size_t index = 0; index < movable.size(); ++index) {
+                        const size_t cell = movable[index];
+                        const size_t source = cur[cell];
+                        const size_t target_position = old_to_new[cell];
+                        const size_t lower = previous_anchor[target_position];
+                        const size_t upper = next_anchor[target_position];
+                        size_t target;
+                        if (lower == n) { target = cur[upper]; }
+                        else if (upper == n) {
+                            target = cur[lower];
+                        }
+                        else if (source < cur[lower]) {
+                            target = cur[lower];
+                        }
+                        else if (source > cur[upper]) {
+                            target = cur[upper];
+                        }
+                        else {
+                            throw std::runtime_error(
+                                    "apply_move_schedule: non-LIS cell already "
+                                    "lies between its anchors");
+                        }
+
+                        const size_t desired = old_to_new[cell];
+                        const long long old_moved_distance
+                                = static_cast<long long>(
+                                        source > desired ? source - desired
+                                                         : desired - source);
+                        const long long new_moved_distance
+                                = static_cast<long long>(
+                                        target > desired ? target - desired
+                                                         : desired - target);
+                        long long candidate_cost = current_cost
+                                                   - old_moved_distance
+                                                   + new_moved_distance;
+                        if (source < target) {
+                            candidate_cost += shift_left_prefix[target + 1]
+                                              - shift_left_prefix[source + 1];
+                        }
+                        else {
+                            candidate_cost += shift_right_prefix[source]
+                                              - shift_right_prefix[target];
+                        }
+                        if (candidate_cost < best_cost) {
+                            best_index = index;
+                            best_source = source;
+                            best_target = target;
+                            best_cost = candidate_cost;
+                        }
+                    }
+                    stats.move_schedules.n_candidate_scores
+                            += static_cast<long long>(movable.size());
+                    schedule_seconds += choice_timer.elapsed();
+
+                    const size_t cell = movable[best_index];
+                    move_impl_<RTraits>(
+                            best_source, best_target, stats.move_schedules,
+                            params.n_threads,
+                            params.move_schedules.transpose_strategy, scratch);
+                    ++n_moves_done;
+
+                    Timer bookkeeping_timer;
+                    apply_position_move(best_source, best_target);
+                    current_cost = best_cost;
+                    is_anchor[cell] = 1;
+                    movable.erase(movable.begin()
+                                  + static_cast<std::ptrdiff_t>(best_index));
+                    schedule_seconds += bookkeeping_timer.elapsed();
+                }
+            }
+        });
 
         if (pos != new_to_old)
             throw std::runtime_error(
@@ -4232,10 +4232,10 @@ namespace oineus {
         return true;
     }
 
-    template<class Int>
+    template<class Int> template<class RTraits>
     void VRUDecomposition<Int>::rereduce_warm_(
-            bool use_clearing, ColumnRepr column_repr, long long& n_add_r,
-            long long& n_add_v, long long& n_cleared)
+            bool use_clearing, detail::ManipulationScratch<RTraits>& scratch,
+            long long& n_add_r, long long& n_add_v, long long& n_cleared)
     {
         const size_t n = r_data.size();
         _pivots.assign(n_rows, Int(-1));
@@ -4250,12 +4250,11 @@ namespace oineus {
                     "enable params.warm_starts.ensure_v_triangular or disable "
                     "params.warm_starts.use_clearing");
 
-        detail::ManipulationWorkspace<Int> workspace(column_repr, n_rows);
         if (not use_clearing or _dim_first.empty()) {
             for (size_t c = 0; c < n; ++c)
-                reduce_column_with_pivots_(r_data, v_data, c, _pivots,
-                                           workspace.r_work, workspace.v_work,
-                                           n_add_r, n_add_v);
+                reduce_column_with_pivots_<RTraits>(
+                        r_data, v_data, c, _pivots, scratch.r_work,
+                        scratch.v_work, n_add_r, n_add_v);
             return;
         }
 
@@ -4272,9 +4271,9 @@ namespace oineus {
                     ++n_cleared;
                     continue;
                 }
-                reduce_column_with_pivots_(r_data, v_data, c, _pivots,
-                                           workspace.r_work, workspace.v_work,
-                                           n_add_r, n_add_v);
+                reduce_column_with_pivots_<RTraits>(
+                        r_data, v_data, c, _pivots, scratch.r_work,
+                        scratch.v_work, n_add_r, n_add_v);
             }
         }
     }
@@ -4291,10 +4290,14 @@ namespace oineus {
             stats.warm_starts.nnz_r_before = matrix_nnz_(r_data);
             stats.warm_starts.nnz_v_before = matrix_nnz_(v_data);
         }
-        update_with_permutation_impl_(
-                new_to_old, params.warm_starts.use_clearing,
-                params.warm_starts.ensure_v_triangular, stats.warm_starts,
-                column_repr);
+        dispatch_r_traits_(column_repr, [&](auto tag) {
+            using RTraits = typename decltype(tag)::type;
+            detail::ManipulationScratch<RTraits> scratch(n_rows);
+            update_with_permutation_impl_<RTraits>(
+                    new_to_old, params.warm_starts.use_clearing,
+                    params.warm_starts.ensure_v_triangular, stats.warm_starts,
+                    scratch);
+        });
         if (stats.collect_nnz) {
             stats.warm_starts.nnz_r_after = matrix_nnz_(r_data);
             stats.warm_starts.nnz_v_after = matrix_nnz_(v_data);
@@ -4308,6 +4311,21 @@ namespace oineus {
             const std::vector<size_t>& new_to_old, bool use_clearing,
             bool ensure_V_triangular, WarmStartsStats& stats,
             ColumnRepr column_repr)
+    {
+        dispatch_r_traits_(column_repr, [&](auto tag) {
+            using RTraits = typename decltype(tag)::type;
+            detail::ManipulationScratch<RTraits> scratch(n_rows);
+            update_with_permutation_impl_<RTraits>(new_to_old, use_clearing,
+                                                   ensure_V_triangular, stats,
+                                                   scratch);
+        });
+    }
+
+    template<class Int> template<class RTraits>
+    void VRUDecomposition<Int>::update_with_permutation_impl_(
+            const std::vector<size_t>& new_to_old, bool use_clearing,
+            bool ensure_V_triangular, WarmStartsStats& stats,
+            detail::ManipulationScratch<RTraits>& scratch)
     {
         check_manip_preconditions_("update_with_permutation");
         const size_t n = r_data.size();
@@ -4351,12 +4369,10 @@ namespace oineus {
             // operations into R, then pivot-sort the coupled columns. V is full
             // rank, so every row occurs as exactly one pivot.
             std::vector<Int> vpiv(n, Int(-1));
-            detail::ManipulationWorkspace<Int> workspace(
-                    column_repr, n_rows);
             for (size_t c = 0; c < n; ++c)
-                reduce_column_with_pivots_(v_data, r_data, c, vpiv,
-                                           workspace.v_work, workspace.r_work,
-                                           av, ar);
+                reduce_column_with_pivots_<RTraits>(v_data, r_data, c, vpiv,
+                                                    scratch.v_work,
+                                                    scratch.r_work, av, ar);
 
             MatrixData nV(n), nR(n), nD(n);
             for (size_t j = 0; j < n; ++j) {
@@ -4396,8 +4412,7 @@ namespace oineus {
 
         // Final Algorithm 3 reduction of R, recording column operations into V.
         Timer t_re;
-        rereduce_warm_(
-                use_clearing, column_repr, ar, av, n_cleared);
+        rereduce_warm_<RTraits>(use_clearing, scratch, ar, av, n_cleared);
         stats.elapsed_rereduce += t_re.elapsed();
 
         is_reduced = true;
@@ -4504,82 +4519,89 @@ namespace oineus {
                         "enable params.warm_starts.ensure_v_triangular");
         }
         stats.warm_starts.elapsed_resize += t_resize.elapsed();
-        update_with_permutation_impl_(
-                reorder, use_clearing, ensure_V_triangular,
-                stats.warm_starts,
-                column_repr);
-        Timer rebuild_timer;
+        dispatch_r_traits_(column_repr, [&](auto tag) {
+            using RTraits = typename decltype(tag)::type;
+            detail::ManipulationScratch<RTraits> scratch(
+                    std::max(n_rows, n_new));
+            update_with_permutation_impl_<RTraits>(reorder, use_clearing,
+                                                   ensure_V_triangular,
+                                                   stats.warm_starts, scratch);
+            Timer rebuild_timer;
 
-        // Step 2: drop the deleted tail. At this point V is triangular, either
-        // because Algorithm 2 ran or because the checked reorder preserved it,
-        // so survivor columns reference only rows < n_surv.
-        r_data.resize(n_surv);
-        v_data.resize(n_surv);
-        d_data.resize(n_surv);
+            // Step 2: drop the deleted tail. At this point V is triangular,
+            // either because Algorithm 2 ran or because the checked reorder
+            // preserved it, so survivor columns reference only rows < n_surv.
+            r_data.resize(n_surv);
+            v_data.resize(n_surv);
+            d_data.resize(n_surv);
 
-        // Step 3: rebuild to the full new order. Survivor reduced columns are
-        // relabeled by the order-preserving map rank->new position. This keeps
-        // triangular V triangular when Algorithm 2 ran; otherwise it preserves
-        // the experimental non-triangular basis. Inserted cells get the new
-        // boundary column in R/D and an identity column in V.
-        MatrixData nR(n_new), nV(n_new), nD(n_new);
-        for(size_t k = 0; k < n_new; ++k) {
-            if (new_to_old[k] >= 0) {
-                size_t s = old_to_srank[static_cast<size_t>(new_to_old[k])];
-                IntSparseColumn rc, vc;
-                rc.reserve(r_data[s].size());
-                for(Int r : r_data[s]) rc.push_back(static_cast<Int>(srank_to_newpos[static_cast<size_t>(r)]));
-                vc.reserve(v_data[s].size());
-                for(Int r : v_data[s]) vc.push_back(static_cast<Int>(srank_to_newpos[static_cast<size_t>(r)]));
-                // relabel is order-preserving, so already sorted
-                nR[k] = std::move(rc);
-                nV[k] = std::move(vc);
-            } else {
-                nR[k] = new_boundary[k];
-                nV[k] = IntSparseColumn{static_cast<Int>(k)};
+            // Step 3: rebuild to the full new order. Survivor reduced columns
+            // are relabeled by the order-preserving map rank->new position.
+            // This keeps triangular V triangular when Algorithm 2 ran;
+            // otherwise it preserves the experimental non-triangular basis.
+            // Inserted cells get the new boundary column in R/D and an identity
+            // column in V.
+            MatrixData nR(n_new), nV(n_new), nD(n_new);
+            for (size_t k = 0; k < n_new; ++k) {
+                if (new_to_old[k] >= 0) {
+                    size_t s = old_to_srank[static_cast<size_t>(new_to_old[k])];
+                    IntSparseColumn rc, vc;
+                    rc.reserve(r_data[s].size());
+                    for (Int r: r_data[s])
+                        rc.push_back(static_cast<Int>(
+                                srank_to_newpos[static_cast<size_t>(r)]));
+                    vc.reserve(v_data[s].size());
+                    for (Int r: v_data[s])
+                        vc.push_back(static_cast<Int>(
+                                srank_to_newpos[static_cast<size_t>(r)]));
+                    // relabel is order-preserving, so already sorted
+                    nR[k] = std::move(rc);
+                    nV[k] = std::move(vc);
+                }
+                else {
+                    nR[k] = new_boundary[k];
+                    nV[k] = IntSparseColumn{static_cast<Int>(k)};
+                }
+                nD[k] = new_boundary[k];
             }
-            nD[k] = new_boundary[k];
-        }
-        r_data = std::move(nR);
-        v_data = std::move(nV);
-        d_data = std::move(nD);
-        n_rows = n_new;
-        // dimension layout of the new filtration (homology: _dim == dim)
-        dim_first = new_dim_first;
-        dim_last = new_dim_last;
-        _dim_first = new_dim_first;
-        _dim_last = new_dim_last;
-        is_elz_in_dim_.clear();
-        for(dim_type d = 0; d < dim_first.size(); ++d)
-            is_elz_in_dim_[d] = false;
-        stats.warm_starts.elapsed_resize += rebuild_timer.elapsed();
+            r_data = std::move(nR);
+            v_data = std::move(nV);
+            d_data = std::move(nD);
+            n_rows = n_new;
+            // dimension layout of the new filtration (homology: _dim == dim)
+            dim_first = new_dim_first;
+            dim_last = new_dim_last;
+            _dim_first = new_dim_first;
+            _dim_last = new_dim_last;
+            is_elz_in_dim_.clear();
+            for (dim_type d = 0; d < dim_first.size(); ++d)
+                is_elz_in_dim_[d] = false;
+            stats.warm_starts.elapsed_resize += rebuild_timer.elapsed();
 
-        // Step 4: re-reduce R over the warm basis.
-        Timer t_re;
-        long long ar = 0, av = 0, n_cleared = 0;
-        rereduce_warm_(
-                use_clearing, column_repr, ar, av, n_cleared);
-        stats.warm_starts.elapsed_rereduce += t_re.elapsed();
+            // Step 4: re-reduce R over the warm basis.
+            Timer t_re;
+            long long ar = 0, av = 0, n_cleared = 0;
+            rereduce_warm_<RTraits>(use_clearing, scratch, ar, av, n_cleared);
+            stats.warm_starts.elapsed_rereduce += t_re.elapsed();
 
-        is_reduced = true;
-        if (not u_data_t.empty())
-            u_data_t.clear();
+            is_reduced = true;
+            if (not u_data_t.empty()) u_data_t.clear();
 
-        stats.warm_starts.n_column_additions_r += ar;
-        stats.warm_starts.n_column_additions_v += av;
-        stats.warm_starts.n_cleared += n_cleared;
-        // Algorithm 3 recorded its own scans above. Count the three nR/nV/nD
-        // rebuild passes, the final R pass, and the optional clearing guard
-        // here.
-        stats.warm_starts.n_columns_scanned
-                += (use_clearing ? 5 : 4)
-                   * static_cast<long long>(n_new);
-        if (stats.collect_nnz) {
-            stats.warm_starts.nnz_r_after = matrix_nnz_(r_data);
-            stats.warm_starts.nnz_v_after = matrix_nnz_(v_data);
-        }
-        stats.warm_starts.elapsed_total += total_timer.elapsed();
-        stats.refresh_legacy(stats.warm_starts);
+            stats.warm_starts.n_column_additions_r += ar;
+            stats.warm_starts.n_column_additions_v += av;
+            stats.warm_starts.n_cleared += n_cleared;
+            // Algorithm 3 recorded its own scans above. Count the three
+            // nR/nV/nD rebuild passes, the final R pass, and the optional
+            // clearing guard here.
+            stats.warm_starts.n_columns_scanned
+                    += (use_clearing ? 5 : 4) * static_cast<long long>(n_new);
+            if (stats.collect_nnz) {
+                stats.warm_starts.nnz_r_after = matrix_nnz_(r_data);
+                stats.warm_starts.nnz_v_after = matrix_nnz_(v_data);
+            }
+            stats.warm_starts.elapsed_total += total_timer.elapsed();
+            stats.refresh_legacy(stats.warm_starts);
+        });
     }
 
     template<class Int>
@@ -4699,7 +4721,6 @@ namespace oineus {
         stats.sirup.elapsed_row_index_build += row_index_timer.elapsed();
         ++stats.sirup.n_row_index_builds;
         n_scanned += static_cast<long long>(n_old);
-        detail::ManipulationWorkspace<Int> workspace(column_repr, n_rows);
         Timer update_timer;
 
         // pivot of column c: row of its lowest 1, or -1 for a zero column. The
@@ -4709,80 +4730,89 @@ namespace oineus {
             return r_data[c].empty() ? Int(-1) : r_data[c].back();
         };
 
-        for (size_t j: L) {
-            // A = { i : V[j,i] != 0, i != j }, increasing. Columns removed at
-            // earlier (larger) indices have already been cleared and pulled out
-            // of ri_v_. Columns scheduled for removal at smaller indices must
-            // still participate: their updated values are donors in later
-            // removal steps when V is not upper-triangular.
-            std::vector<size_t> A;
-            A.reserve(ri_v_[j].size());
-            for (Int ci: ri_v_[j]) {
-                size_t i = static_cast<size_t>(ci);
-                if (i != j) A.push_back(i);
-            }
-            n_scanned += static_cast<long long>(ri_v_[j].size());
-
-            // B = j followed by the A columns whose pivot is a new strict
-            // minimum. Built from the pre-update pivots: nothing in this j-step
-            // has been modified yet, so pkey is the original value here.
-            std::vector<size_t> B{j};
-            Int run_min = pkey(j);
-            for (size_t i: A) {
-                ++n_queries;
-                Int ki = pkey(i);
-                if (ki < run_min) {
-                    B.push_back(i);
-                    run_min = ki;
+        dispatch_r_traits_(column_repr, [&](auto tag) {
+            using RTraits = typename decltype(tag)::type;
+            detail::ManipulationScratch<RTraits> scratch(n_rows);
+            for (size_t j: L) {
+                // A = { i : V[j,i] != 0, i != j }, increasing. Columns removed
+                // at earlier (larger) indices have already been cleared and
+                // pulled out of ri_v_. Columns scheduled for removal at smaller
+                // indices must still participate: their updated values are
+                // donors in later removal steps when V is not upper-triangular.
+                std::vector<size_t> A;
+                A.reserve(ri_v_[j].size());
+                for (Int ci: ri_v_[j]) {
+                    size_t i = static_cast<size_t>(ci);
+                    if (i != j) A.push_back(i);
                 }
-            }
+                n_scanned += static_cast<long long>(ri_v_[j].size());
 
-            // for each i in A, decreasing: add the right B column to R[i],
-            // V[i]. The k-lookup uses LIVE pivots (columns mutate in place), so
-            // it is a linear scan -- B is small (bounded by the cells in
-            // dim(sigma_j)).
-            for (auto it = A.rbegin(); it != A.rend(); ++it) {
-                size_t i = *it;
-                ++n_queries;
-                Int ki = pkey(i);
-                // smallest index k in B with pkey(B[k]) <= ki
-                size_t k = B.size();
-                for (size_t idx = 0; idx < B.size(); ++idx) {
+                // B = j followed by the A columns whose pivot is a new strict
+                // minimum. Built from the pre-update pivots: nothing in this
+                // j-step has been modified yet, so pkey is the original value
+                // here.
+                std::vector<size_t> B{j};
+                Int run_min = pkey(j);
+                for (size_t i: A) {
                     ++n_queries;
-                    if (pkey(B[idx]) <= ki) {
-                        k = idx;
-                        break;
+                    Int ki = pkey(i);
+                    if (ki < run_min) {
+                        B.push_back(i);
+                        run_min = ki;
                     }
                 }
-                if (k == B.size())
-                    throw std::runtime_error("remove_simplices: internal error "
-                                             "-- no B column found");
-                if (B[k] == i) // i is itself in B; step one earlier
-                    --k; // k >= 1 here, since B[0] = j != i
-                size_t bk = B[k];
-                // add column bk to column i in R (a zero bk leaves R unchanged
-                // -- skip it, paper Prop 3.5) and in V (keeping the V row
-                // index).
-                if (not r_data[bk].empty()) {
-                    workspace.r_work.load(r_data[i]);
-                    workspace.r_work.add(r_data[bk]);
-                    workspace.r_work.to_vector(r_data[i]);
-                    ++n_add_r;
-                }
-                col_add_indexed_(v_data, ri_v_, i, v_data[bk], workspace.v_work,
-                                 workspace.v_materialized);
-                ++n_add_v;
-                n_scanned += 2;
-            }
 
-            // remove column/row j: after the loop row j is clear in every
-            // surviving column, so drop column j and pull it from the V row
-            // index so later A's never see it.
-            for (Int r: v_data[j])
-                ri_remove_(ri_v_[static_cast<size_t>(r)], static_cast<Int>(j));
-            v_data[j].clear();
-            r_data[j].clear();
-        }
+                // for each i in A, decreasing: add the right B column to R[i],
+                // V[i]. The k-lookup uses LIVE pivots (columns mutate in
+                // place), so it is a linear scan -- B is small (bounded by the
+                // cells in dim(sigma_j)).
+                for (auto it = A.rbegin(); it != A.rend(); ++it) {
+                    size_t i = *it;
+                    ++n_queries;
+                    Int ki = pkey(i);
+                    // smallest index k in B with pkey(B[k]) <= ki
+                    size_t k = B.size();
+                    for (size_t idx = 0; idx < B.size(); ++idx) {
+                        ++n_queries;
+                        if (pkey(B[idx]) <= ki) {
+                            k = idx;
+                            break;
+                        }
+                    }
+                    if (k == B.size())
+                        throw std::runtime_error(
+                                "remove_simplices: internal error "
+                                "-- no B column found");
+                    if (B[k] == i) // i is itself in B; step one earlier
+                        --k; // k >= 1 here, since B[0] = j != i
+                    size_t bk = B[k];
+                    // add column bk to column i in R (a zero bk leaves R
+                    // unchanged
+                    // -- skip it, paper Prop 3.5) and in V (keeping the V row
+                    // index).
+                    if (not r_data[bk].empty()) {
+                        RTraits::load_to_cache(r_data[i], scratch.r_work);
+                        RTraits::add_to_cached(r_data[bk], scratch.r_work);
+                        RTraits::load_from_cache(scratch.r_work, r_data[i]);
+                        ++n_add_r;
+                    }
+                    col_add_indexed_<RTraits>(v_data, ri_v_, i, v_data[bk],
+                                              scratch.v_work,
+                                              scratch.v_materialized);
+                    ++n_add_v;
+                    n_scanned += 2;
+                }
+
+                // remove column/row j: after the loop row j is clear in every
+                // surviving column, so drop column j and pull it from the V row
+                // index so later A's never see it.
+                for (Int r: v_data[j])
+                    ri_remove_(ri_v_[static_cast<size_t>(r)],
+                               static_cast<Int>(j));
+                v_data[j].clear();
+                r_data[j].clear();
+            }
+        });
 
         stats.sirup.elapsed_update += update_timer.elapsed();
         Timer compaction_timer;

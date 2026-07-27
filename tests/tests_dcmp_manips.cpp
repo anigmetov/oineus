@@ -647,8 +647,12 @@ TEST_CASE("manipulations use every requested working column representation")
 
         for (bool use_clearing: {false, true}) {
             Decomp warm = base;
-            warm.update_with_permutation_impl_(new_to_old, use_clearing, true,
-                                               stats.warm_starts);
+            oineus::ReductionParams params;
+            params.warm_starts.use_clearing = use_clearing;
+            params.warm_starts.ensure_v_triangular = true;
+            params.warm_starts.col_repr = repr;
+            warm.update_with_permutation(new_to_old, stats, params);
+            REQUIRE(stats.warm_starts.column_repr == repr);
             REQUIRE(warm.is_reduced_consistent());
             REQUIRE(is_unit_upper_triangular(warm.v_data));
             REQUIRE(warm.d_data == permute_boundary(D0, new_to_old));
