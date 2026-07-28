@@ -152,9 +152,9 @@ namespace oineus {
 
         const int n_cols = rv.size();
 
-        // Reusable per-thread working column. load_to_cache fills it in place
-        // (clearing first), so dense representations (Full, BitTree) are sized
-        // once here instead of being reallocated for every column.
+        // Reusable per-thread working column. It is loaded only when the first
+        // column addition is needed, and reused so dense representations (Full,
+        // BitTree) are sized once instead of being reallocated for every column.
         typename MatrixTraits::CachedColumn cached_reduced_col;
         MatrixTraits::reserve(cached_reduced_col, pivots.size());
 
@@ -219,18 +219,16 @@ namespace oineus {
 
                 assert(MatrixTraits::check_col_duplicates(orig_col).empty());
 
-                MatrixTraits::load_to_cache(orig_col, cached_reduced_col);
-
 #ifdef OINEUS_COLUMN_TRACE
                 if (g_column_trace) g_column_trace->record_touch(static_cast<size_t>(current_column_idx));
 #endif
 
                 if (params.use_clearing) {
-                    if (!MatrixTraits::is_zero(cached_reduced_col)) {
+                    if (!MatrixTraits::is_zero(orig_col)) {
                         int c_pivot_idx = pivots[current_column_idx].load(acq);
                         if (c_pivot_idx >= 0) {
                             // unset pivot from current_column_idx, if necessary
-                            int c_current_low = MatrixTraits::low(cached_reduced_col);
+                            int c_current_low = MatrixTraits::low(orig_col);
                             Idx c_current_column_idx = current_column_idx;
 
                             pivots[c_current_low].compare_exchange_strong(c_current_column_idx, -1, rel, relax);
@@ -261,12 +259,33 @@ namespace oineus {
 
                 bool needs_update = false;
                 bool start_over = false;
+                bool cache_loaded = false;
+
+                auto reduced_is_zero = [&]() {
+                    return cache_loaded
+                            ? MatrixTraits::is_zero(cached_reduced_col)
+                            : orig_col == nullptr || MatrixTraits::is_zero(orig_col);
+                };
+
+                auto reduced_low = [&]() {
+                    assert(!reduced_is_zero());
+                    return cache_loaded
+                            ? MatrixTraits::low(cached_reduced_col)
+                            : MatrixTraits::low(orig_col);
+                };
+
+                auto load_cache = [&]() {
+                    if (!cache_loaded) {
+                        MatrixTraits::load_to_cache(orig_col, cached_reduced_col);
+                        cache_loaded = true;
+                    }
+                };
 
                 Idx pivot_idx;
 
-                while(!MatrixTraits::is_zero(cached_reduced_col)) {
+                while(!reduced_is_zero()) {
 
-                    auto current_low = MatrixTraits::low(cached_reduced_col);
+                    auto current_low = reduced_low();
                     PColumn pivot_col = nullptr;
 
                     logger->debug("thread {}, column = {}, low = {}", thread_idx, current_column_idx, current_low);
@@ -300,7 +319,7 @@ namespace oineus {
                     // the null: a null NON-apparent slot (cleared, or -- R-only path
                     // only -- reduced to zero) falls through to the branches below,
                     // which tolerate it. Default path (resolver == nullptr) skips
-                    // this branch entirely -- byte-for-byte unchanged.
+                    // this branch entirely.
                     if (resolver != nullptr && pivot_col == nullptr && pivot_idx >= 0
                             && resolver->is_apparent(pivot_idx)) {
                         auto cache_it = apparent_cache.find(pivot_idx);
@@ -309,6 +328,7 @@ namespace oineus {
                                     MatrixTraits::make_resolved(resolver->resolve_r(pivot_idx),
                                             static_cast<Int>(pivot_idx))).first;
                         }
+                        load_cache();
                         MatrixTraits::add_to_cached(&cache_it->second, cached_reduced_col);
 #ifdef OINEUS_COLUMN_TRACE
                         // apparent-null pivot used as a left-reducer: record the touch
@@ -330,6 +350,7 @@ namespace oineus {
                         logger->debug("thread {}, column = {}, after CAS to set myself as pivot start_over = {}", thread_idx, current_column_idx, start_over);
                         break;
                     } else if (pivot_idx < current_column_idx) {
+                        load_cache();
                         // for now, record statistics for r matrix only
 #ifdef OINEUS_GATHER_ADD_STATS
                         stats.r_column_summand_sizes[{MatrixTraits::r_column_size(*pivot_col), MatrixTraits::r_column_size(cached_reduced_col)}]++;
@@ -352,7 +373,7 @@ namespace oineus {
                         if (pivots[current_low].compare_exchange_weak(pivot_idx, current_column_idx, rel, relax)) {
                             current_column_idx = pivot_idx;
                             orig_col = rv[current_column_idx].load(acq);
-                            MatrixTraits::load_to_cache(orig_col, cached_reduced_col);
+                            cache_loaded = false;
 #ifdef OINEUS_COLUMN_TRACE
                             if (g_column_trace && orig_col != nullptr) g_column_trace->record_touch(static_cast<size_t>(current_column_idx));
 #endif
