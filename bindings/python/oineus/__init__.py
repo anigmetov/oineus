@@ -1692,12 +1692,17 @@ def remove_simplices(
     params
         Optional ReductionParams. ``params.sirup`` selects the manipulation
         working-column representation and row-index transpose strategy.
+        ``keep_tombstones`` is a one-shot benchmark mode: it retains old
+        physical matrix indices and the returned compact filtration must not
+        be passed to the tombstoned decomposition.
 
     Returns
     -------
     A new filtration on the surviving cells, in the same order as the updated
     decomposition's columns, so ``dcmp.diagram(new_fil)`` gives the updated
-    diagram.
+    diagram. In the experimental ``keep_tombstones`` mode, the returned
+    filtration only identifies the survivors; the decomposition keeps old
+    physical indices and generic diagram/manipulation operations are disabled.
     """
     params = ReductionParams() if params is None else params
     seeds = [int(s) for s in seeds]

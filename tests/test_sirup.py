@@ -6,6 +6,8 @@ Correctness is checked against a from-scratch reduction of the survivor
 filtration: the updated diagram must match in every dimension, and for the
 clearing-off case the updated R = D V must hold exactly (is_reduced_consistent).
 """
+import pickle
+
 import numpy as np
 import pytest
 
@@ -79,6 +81,19 @@ def make_fil(kind, seed):
     if kind == "cube":
         return cube_fil(seed=seed)
     raise ValueError(kind)
+
+
+def project_live_matrix(matrix, deleted):
+    old_to_new = [-1] * len(matrix)
+    live = []
+    for old_index in range(len(matrix)):
+        if not deleted[old_index]:
+            old_to_new[old_index] = len(live)
+            live.append(old_index)
+    return [
+        [old_to_new[row] for row in matrix[old_index]]
+        for old_index in live
+    ]
 
 
 def check_removal(
@@ -228,6 +243,78 @@ def test_in_place_compaction_matches_rebuild(clearing):
     ) == diagram_dict(rebuild.diagram(new_fil, include_inf_points=True))
     if not clearing:
         assert in_place.is_reduced_consistent()
+
+
+@pytest.mark.parametrize("clearing", [False, True])
+def test_tombstones_match_dense_compaction_and_copy_safely(clearing):
+    fil = freudenthal_fil(side=6, seed=95)
+    cells = list(
+        fil.star_closure([0, len(fil) // 3, len(fil) // 2])
+    )
+    deleted = [False] * len(fil)
+    for index in cells:
+        deleted[index] = True
+
+    base = reduced(fil, clearing)
+    dense = base.clone()
+    tombstones = base.clone()
+
+    dense_params = oin.ReductionParams()
+    dense_params.sirup.in_place_compaction = True
+    dense_stats = oin.DecompositionManipStats()
+    dense.remove_simplices(cells, dense_stats, 1, dense_params)
+
+    tombstone_params = oin.ReductionParams()
+    tombstone_params.sirup.keep_tombstones = True
+    tombstone_stats = oin.DecompositionManipStats()
+    tombstones.remove_simplices(
+        cells, tombstone_stats, 1, tombstone_params
+    )
+
+    assert tombstones.has_tombstones()
+    assert tombstones.n_deleted() == len(cells)
+    assert len(tombstones.r_data) == len(fil)
+    assert not tombstones.is_reduced
+    assert tombstones.is_reduced_consistent()
+    assert [
+        tombstones.is_deleted(index) for index in range(len(fil))
+    ] == deleted
+
+    assert project_live_matrix(tombstones.d_data, deleted) == dense.d_data
+    assert project_live_matrix(tombstones.r_data, deleted) == dense.r_data
+    assert project_live_matrix(tombstones.v_data, deleted) == dense.v_data
+
+    stats = tombstone_stats.sirup
+    assert stats.n_removed == len(cells)
+    assert stats.n_compaction_survivor_columns == 0
+    assert stats.n_compaction_entries_r == 0
+    assert stats.n_compaction_entries_v == 0
+    assert stats.n_compaction_entries_d == 0
+    assert stats.n_compaction_column_moves == 0
+    assert stats.n_compaction_column_copies == 0
+
+    cloned = tombstones.clone()
+    assert cloned == tombstones
+    assert cloned.has_tombstones()
+    assert cloned.n_deleted() == len(cells)
+    source_r = tombstones.r_data
+    cloned_r = cloned.r_data
+    cloned_r[0] = [] if cloned_r[0] else [0]
+    cloned.r_data = cloned_r
+    assert tombstones.r_data == source_r
+    assert cloned.r_data != source_r
+
+    restored = pickle.loads(pickle.dumps(tombstones))
+    assert restored == tombstones
+    assert restored.has_tombstones()
+    assert restored.n_deleted() == len(cells)
+
+    with pytest.raises(RuntimeError, match="tombstoned"):
+        tombstones.remove_simplices([], None, 1, tombstone_params)
+    with pytest.raises(RuntimeError, match="tombstoned"):
+        tombstones.reduce(oin.ReductionParams())
+    with pytest.raises(RuntimeError, match="tombstoned"):
+        tombstones.restore_elz()
 
 
 @pytest.mark.parametrize("kind", ["freudenthal", "vr", "cube"])

@@ -71,6 +71,7 @@ def test_reduction_params_manipulation_sections():
     params.sirup.col_repr = oin.ColumnRepr.BitTree
     params.sirup.transpose_strategy = oin.MatrixTransposeStrategy.Bucket
     params.sirup.in_place_compaction = True
+    params.sirup.keep_tombstones = True
 
     back = pickle.loads(pickle.dumps(params))
     assert back == params
@@ -89,6 +90,7 @@ def test_reduction_params_manipulation_sections():
     )
     assert back.sirup.transpose_strategy == oin.MatrixTransposeStrategy.Bucket
     assert back.sirup.in_place_compaction
+    assert back.sirup.keep_tombstones
 
     for section in (
         params.warm_starts,
@@ -105,6 +107,7 @@ def test_reduction_params_manipulation_sections():
     assert inherited.vineyards.col_repr is None
     assert inherited.sirup.col_repr is None
     assert inherited.sirup.in_place_compaction
+    assert not inherited.sirup.keep_tombstones
 
     old_sirup = oin.SiRUPParams.__new__(oin.SiRUPParams)
     old_sirup.__setstate__((None, 1))
@@ -113,6 +116,12 @@ def test_reduction_params_manipulation_sections():
         == oin.MatrixTransposeStrategy.Serial
     )
     assert old_sirup.in_place_compaction
+    assert not old_sirup.keep_tombstones
+
+    previous_sirup = oin.SiRUPParams.__new__(oin.SiRUPParams)
+    previous_sirup.__setstate__((None, 1, False))
+    assert not previous_sirup.in_place_compaction
+    assert not previous_sirup.keep_tombstones
 
 
 def test_reduction_params_loads_legacy_pickle_state():

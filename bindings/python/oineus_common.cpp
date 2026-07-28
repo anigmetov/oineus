@@ -68,6 +68,8 @@ void init_oineus_common(nb::module_& m)
     using RPTransposeTuple
             = std::tuple<std::optional<oin::ColumnRepr>, int>;
     using RPSiRUPTuple
+            = std::tuple<std::optional<oin::ColumnRepr>, int, bool, bool>;
+    using PreviousRPSiRUPTuple
             = std::tuple<std::optional<oin::ColumnRepr>, int, bool>;
 
     using RedParamsTuple = std::tuple<int,    // n_threads
@@ -400,22 +402,28 @@ void init_oineus_common(nb::module_& m)
                     [](RPSiRUP* p,
                        std::optional<oin::ColumnRepr> col_repr,
                        oin::MatrixTransposeStrategy transpose_strategy,
-                       bool in_place_compaction) {
+                       bool in_place_compaction,
+                       bool keep_tombstones) {
                         new (p) RPSiRUP();
                         p->col_repr = col_repr;
                         p->transpose_strategy = transpose_strategy;
                         p->in_place_compaction = in_place_compaction;
+                        p->keep_tombstones = keep_tombstones;
                     },
                     nb::arg("col_repr").none() = nb::none(),
                     nb::arg("transpose_strategy")
                             = def_rp.sirup.transpose_strategy,
                     nb::arg("in_place_compaction")
-                            = def_rp.sirup.in_place_compaction)
+                            = def_rp.sirup.in_place_compaction,
+                    nb::arg("keep_tombstones")
+                            = def_rp.sirup.keep_tombstones)
             .def_rw("col_repr", &RPSiRUP::col_repr)
             .def_rw("transpose_strategy",
                     &RPSiRUP::transpose_strategy)
             .def_rw("in_place_compaction",
                     &RPSiRUP::in_place_compaction)
+            .def_rw("keep_tombstones",
+                    &RPSiRUP::keep_tombstones)
             .def("__repr__", [](const RPSiRUP& self) {
                 std::stringstream ss;
                 ss << self;
@@ -428,10 +436,21 @@ void init_oineus_common(nb::module_& m)
                         return std::make_tuple(
                                 p.col_repr,
                                 static_cast<int>(p.transpose_strategy),
-                                p.in_place_compaction);
+                                p.in_place_compaction,
+                                p.keep_tombstones);
                     })
             .def("__setstate__",
                     [](RPSiRUP& p, const RPSiRUPTuple& t) {
+                        new (&p) RPSiRUP();
+                        p.col_repr = std::get<0>(t);
+                        p.transpose_strategy
+                                = static_cast<oin::MatrixTransposeStrategy>(
+                                        std::get<1>(t));
+                        p.in_place_compaction = std::get<2>(t);
+                        p.keep_tombstones = std::get<3>(t);
+                    })
+            .def("__setstate__",
+                    [](RPSiRUP& p, const PreviousRPSiRUPTuple& t) {
                         new (&p) RPSiRUP();
                         p.col_repr = std::get<0>(t);
                         p.transpose_strategy

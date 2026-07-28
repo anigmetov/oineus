@@ -664,6 +664,9 @@ namespace oineus {
         MatrixData r_data;
         MatrixData v_data;
         MatrixData u_data_t;
+        // Empty for ordinary dense decompositions. In the experimental SiRUP
+        // tombstone mode this has one bit per physical matrix position.
+        std::vector<bool> is_deleted_;
         // Per-phase wall-clock of the last reduce() call (see ReductionTimings)
         ReductionTimings timings_;
         // Per-phase wall-clock of the last compute_u_* call (see UComputeTimings).
@@ -784,6 +787,7 @@ namespace oineus {
             r_data = other.r_data;
             v_data = other.v_data;
             u_data_t = other.u_data_t;
+            is_deleted_ = other.is_deleted_;
             is_reduced = other.is_reduced;
             has_d_data_ = other.has_d_data_;
             dualize_ = other.dualize_;
@@ -818,6 +822,7 @@ namespace oineus {
             r_data = std::move(other.r_data);
             v_data = std::move(other.v_data);
             u_data_t = std::move(other.u_data_t);
+            is_deleted_ = std::move(other.is_deleted_);
             is_reduced = other.is_reduced;
             has_d_data_ = other.has_d_data_;
             dualize_ = other.dualize_;
@@ -1451,6 +1456,16 @@ namespace oineus {
         [[nodiscard]] size_t size() const { return has_working_rv_ ? working_rv_.size() : r_data.size(); }
 
         bool dualize() const { return dualize_; }
+        bool has_tombstones() const { return not is_deleted_.empty(); }
+        bool is_deleted(size_t index) const
+        {
+            return has_tombstones() and is_deleted_[index];
+        }
+        size_t n_deleted() const
+        {
+            return static_cast<size_t>(
+                    std::count(is_deleted_.begin(), is_deleted_.end(), true));
+        }
 
         // True iff the decomposition is reduced but holds only _pivots, not the
         // reduced R columns. The fused diagram-only path (parallel R-only
@@ -1474,6 +1489,7 @@ namespace oineus {
                 && r_data == other.r_data
                 && v_data == other.v_data
                 && u_data_t == other.u_data_t
+                && is_deleted_ == other.is_deleted_
                 && is_reduced == other.is_reduced
                 && dualize_ == other.dualize_
                 && _pivots == other._pivots
@@ -1756,6 +1772,9 @@ namespace oineus {
         // (throws on dualize). Provably minimal in column additions.
         // params.sirup.in_place_compaction packs and renumbers survivor columns
         // in their existing storage; false keeps the rebuild baseline for A/B.
+        // params.sirup.keep_tombstones is a one-shot benchmark mode: physical
+        // indices stay unchanged and generic decomposition consumers are
+        // disabled until a real compact representation is implemented.
         void remove_simplices(const std::vector<size_t>& cells_to_remove,
                               DecompositionManipStats& stats,
                               int n_threads = 1,
@@ -2383,6 +2402,10 @@ namespace oineus {
     void VRUDecomposition<Int>::restore_elz(dim_type dim, bool v_only, bool verbose, int n_threads)
     {
         (void)n_threads;
+        if (has_tombstones())
+            throw std::runtime_error(
+                    "restore_elz: tombstoned decompositions are "
+                    "benchmark-only");
         // The restore reads and rewrites the at-rest R/V columns; reconstruct
         // them from the kept working form of the fused reduce first (no-op
         // otherwise). Without this, the has_matrix_v gate passes on a
@@ -2425,6 +2448,9 @@ namespace oineus {
     {
         CALI_CXX_MARK_FUNCTION;
 
+        if (has_tombstones())
+            throw std::runtime_error(
+                    "reduce: tombstoned decompositions are benchmark-only");
         invalidate_dynamic_();   // R, V are rebuilt; any row index is now stale
         timings_.reset();
 
@@ -4705,6 +4731,10 @@ namespace oineus {
             const ReductionParams& params)
     {
         Timer total_timer;
+        if (has_tombstones())
+            throw std::runtime_error(
+                    "remove_simplices: repeated removal from a tombstoned "
+                    "decomposition is not supported");
         const ColumnRepr column_repr
                 = params.sirup.col_repr.value_or(col_repr_);
         stats.sirup.column_repr = column_repr;
@@ -4893,6 +4923,47 @@ namespace oineus {
         stats.sirup.elapsed_update += update_timer.elapsed();
         Timer compaction_timer;
 
+        if (params.sirup.keep_tombstones) {
+            is_deleted_.assign(n_old, false);
+            for(size_t j : L) {
+                is_deleted_[j] = true;
+                if (has_d_data_) d_data[j].clear();
+            }
+
+            _pivots.assign(n_old, Int(-1));
+            for(size_t c = 0; c < n_old; ++c) {
+                ++n_scanned;
+                if (not is_deleted_[c] and not r_data[c].empty())
+                    _pivots[static_cast<size_t>(r_data[c].back())]
+                            = static_cast<Int>(c);
+            }
+
+            if (not u_data_t.empty()) u_data_t.clear();
+            is_elz_in_dim_.clear();
+            for(dim_type d = 0; d < dim_first.size(); ++d)
+                is_elz_in_dim_[d] = false;
+            invalidate_dynamic_();
+
+            // The live submatrices are reduced and still satisfy D V = R, but
+            // zero tombstone columns make physical V singular. Keep generic
+            // decomposition consumers from treating this as a compact result.
+            is_reduced = false;
+
+            stats.sirup.elapsed_compaction += compaction_timer.elapsed();
+            stats.sirup.n_removed += static_cast<long long>(L.size());
+            stats.sirup.n_column_additions_r += n_add_r;
+            stats.sirup.n_column_additions_v += n_add_v;
+            stats.sirup.n_queries += n_queries;
+            stats.sirup.n_columns_scanned += n_scanned;
+            if (stats.collect_nnz) {
+                stats.sirup.nnz_r_after = matrix_nnz_(r_data);
+                stats.sirup.nnz_v_after = matrix_nnz_(v_data);
+            }
+            stats.sirup.elapsed_total += total_timer.elapsed();
+            stats.refresh_legacy(stats.sirup);
+            return;
+        }
+
         // -------- compaction: drop removed rows/columns, renumber survivors
         // ----
         const size_t n_new = n_old - L.size();
@@ -5033,6 +5104,7 @@ namespace oineus {
         }
 
         n_rows = n_new;
+        is_deleted_.clear();
         if (not u_data_t.empty()) u_data_t.clear();
         is_elz_in_dim_.clear();
         for (dim_type d = 0; d < dim_first.size(); ++d)
@@ -6681,6 +6753,7 @@ namespace oineus {
         out << "Decomposition(n_rows=" << m.n_rows
             << ", dualize=" << (m.dualize() ? "true" : "false")
             << ", reduced=" << (m.is_reduced ? "true" : "false")
+            << ", tombstones=" << m.n_deleted()
             << ", has_V=" << (m.has_matrix_v() ? "true" : "false")
             << ", has_U=" << (m.has_matrix_u() ? "true" : "false")
             << "; stored columns D=" << m.d_data.size()

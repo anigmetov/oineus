@@ -334,7 +334,27 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
                                                int,    // col_repr_ (ColumnRepr as int, matching the RPAdvanced pickle)
                                                decltype(Decomposition::timings_),
                                                decltype(Decomposition::u_timings_),
-                                               decltype(Decomposition::dbg_restore_thread_times_)>;
+                                               decltype(Decomposition::dbg_restore_thread_times_),
+                                               decltype(Decomposition::is_deleted_)>;
+    using PreviousDecompositionStateTuple = std::tuple<
+            decltype(Decomposition::d_data),
+            decltype(Decomposition::r_data),
+            decltype(Decomposition::v_data),
+            decltype(Decomposition::u_data_t),
+            decltype(Decomposition::is_reduced),
+            decltype(Decomposition::dualize_),
+            decltype(Decomposition::_pivots),
+            decltype(Decomposition::dim_first),
+            decltype(Decomposition::dim_last),
+            decltype(Decomposition::_dim_first),
+            decltype(Decomposition::_dim_last),
+            decltype(Decomposition::is_elz_in_dim_),
+            decltype(Decomposition::n_rows),
+            decltype(Decomposition::has_d_data_),
+            int,
+            decltype(Decomposition::timings_),
+            decltype(Decomposition::u_timings_),
+            decltype(Decomposition::dbg_restore_thread_times_)>;
     using Simplex = oin::Simplex<oin_int>;
     using SimplexFiltration = oin::Filtration<Simplex, oin_real>;
     using ProdSimplex = oin::ProductCell<Simplex, Simplex>;
@@ -430,6 +450,10 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
                     "pass, to measure load imbalance of the equal-column-count split.")
             .def_ro("d_data", &Decomposition::d_data)
             .def_ro("is_reduced", &Decomposition::is_reduced)
+            .def("has_tombstones", &Decomposition::has_tombstones)
+            .def("n_deleted", &Decomposition::n_deleted)
+            .def("is_deleted", &Decomposition::is_deleted,
+                    nb::arg("index"))
             .def("has_matrix_v", &Decomposition::has_matrix_v)
             .def("has_matrix_u", &Decomposition::has_matrix_u)
             .def("n_apparent_pairs", &Decomposition::n_apparent_pairs,
@@ -602,7 +626,9 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
                     "e.g. from Filtration.star_closure). Updates the barcode and representative "
                     "cycles minimally; survivors keep filtration order, matching "
                     "Filtration.without_cells. params.sirup selects the working-column "
-                    "representation and transpose strategy. Homology only.")
+                    "representation and transpose strategy. keep_tombstones is a "
+                    "one-shot benchmark mode with generic decomposition consumers "
+                    "disabled. Homology only.")
             .def("is_reduced_consistent", &Decomposition::is_reduced_consistent,
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "True if R is reduced and D V == R. Without upper-triangular V, "
@@ -739,7 +765,7 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
                         self.dualize_, self._pivots, self.dim_first, self.dim_last,
                         self._dim_first, self._dim_last, self.is_elz_in_dim_, self.n_rows, self.has_d_data_,
                         static_cast<int>(self.col_repr_), self.timings_, self.u_timings_,
-                        self.dbg_restore_thread_times_);
+                        self.dbg_restore_thread_times_, self.is_deleted_);
             })
             .def("__setstate__", [](Decomposition& self, const DecompositionStateTuple& t) {
                 new (&self) Decomposition();
@@ -758,6 +784,30 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
                 self.n_rows = std::get<12>(t);
                 self.has_d_data_ = std::get<13>(t);
                 self.col_repr_ = static_cast<oin::ColumnRepr>(std::get<14>(t));
+                self.timings_ = std::get<15>(t);
+                self.u_timings_ = std::get<16>(t);
+                self.dbg_restore_thread_times_ = std::get<17>(t);
+                self.is_deleted_ = std::get<18>(t);
+            })
+            .def("__setstate__", [](Decomposition& self,
+                                    const PreviousDecompositionStateTuple& t) {
+                new (&self) Decomposition();
+                self.d_data = std::get<0>(t);
+                self.r_data = std::get<1>(t);
+                self.v_data = std::get<2>(t);
+                self.u_data_t = std::get<3>(t);
+                self.is_reduced = std::get<4>(t);
+                self.dualize_ = std::get<5>(t);
+                self._pivots = std::get<6>(t);
+                self.dim_first = std::get<7>(t);
+                self.dim_last = std::get<8>(t);
+                self._dim_first = std::get<9>(t);
+                self._dim_last = std::get<10>(t);
+                self.is_elz_in_dim_ = std::get<11>(t);
+                self.n_rows = std::get<12>(t);
+                self.has_d_data_ = std::get<13>(t);
+                self.col_repr_ = static_cast<oin::ColumnRepr>(
+                        std::get<14>(t));
                 self.timings_ = std::get<15>(t);
                 self.u_timings_ = std::get<16>(t);
                 self.dbg_restore_thread_times_ = std::get<17>(t);

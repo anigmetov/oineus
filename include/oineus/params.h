@@ -146,6 +146,9 @@ namespace oineus {
             // A/B control for dense survivor compaction. false keeps the
             // allocation-and-rebuild baseline.
             bool in_place_compaction{true};
+            // Experimental benchmark mode: leave removed rows and columns as
+            // tombstones instead of compacting the survivor matrices.
+            bool keep_tombstones{false};
         };
 
         // Rarely-tuned knobs, grouped so the top level stays small
@@ -295,7 +298,8 @@ namespace oineus {
         else
             out << "inherit";
         out << ", transpose_strategy = " << p.transpose_strategy;
-        out << ", in_place_compaction = " << p.in_place_compaction << ")";
+        out << ", in_place_compaction = " << p.in_place_compaction;
+        out << ", keep_tombstones = " << p.keep_tombstones << ")";
         return out;
     }
 
@@ -304,7 +308,8 @@ namespace oineus {
     {
         return a.col_repr == b.col_repr
             && a.transpose_strategy == b.transpose_strategy
-            && a.in_place_compaction == b.in_place_compaction;
+            && a.in_place_compaction == b.in_place_compaction
+            && a.keep_tombstones == b.keep_tombstones;
     }
 
     inline bool operator!=(const ReductionParams::SiRUP& a,
