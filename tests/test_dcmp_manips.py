@@ -398,6 +398,32 @@ def test_old_method_stats_pickle_states():
     assert sirup.elapsed_column_additions == 0.0
     assert sirup.elapsed_update == 12.0
     assert sirup.n_removed == 14
+    assert sirup.n_compaction_survivor_columns == 0
+    assert sirup.n_compaction_column_moves == 0
+    assert sirup.n_compaction_column_copies == 0
+
+    previous_sirup = oin.SiRUPStats.__new__(oin.SiRUPStats)
+    previous_sirup.__setstate__(
+        (base.__getstate__(), 12.0, 13.0, 14)
+    )
+    assert previous_sirup.elapsed_update == 12.0
+    assert previous_sirup.n_removed == 14
+    assert previous_sirup.n_compaction_survivor_columns == 0
+    assert previous_sirup.n_compaction_entries_r == 0
+
+    sirup.n_compaction_survivor_columns = 15
+    sirup.n_compaction_entries_r = 16
+    sirup.n_compaction_entries_v = 17
+    sirup.n_compaction_entries_d = 18
+    sirup.n_compaction_column_moves = 19
+    sirup.n_compaction_column_copies = 20
+    sirup_back = pickle.loads(pickle.dumps(sirup))
+    assert sirup_back.n_compaction_survivor_columns == 15
+    assert sirup_back.n_compaction_entries_r == 16
+    assert sirup_back.n_compaction_entries_v == 17
+    assert sirup_back.n_compaction_entries_d == 18
+    assert sirup_back.n_compaction_column_moves == 19
+    assert sirup_back.n_compaction_column_copies == 20
 
 
 def test_stats_can_skip_nnz_collection():

@@ -67,6 +67,8 @@ void init_oineus_common(nb::module_& m)
             = std::tuple<int, std::optional<oin::ColumnRepr>, int>;
     using RPTransposeTuple
             = std::tuple<std::optional<oin::ColumnRepr>, int>;
+    using RPSiRUPTuple
+            = std::tuple<std::optional<oin::ColumnRepr>, int, bool>;
 
     using RedParamsTuple = std::tuple<int,    // n_threads
                                       bool,   // use_clearing
@@ -391,10 +393,60 @@ void init_oineus_common(nb::module_& m)
             def_rp.vineyards,
             "VineyardsParams",
             "Experimental controls for vineyards updates");
-    bind_transpose_params(
-            def_rp.sirup,
-            "SiRUPParams",
-            "Experimental controls for SiRUP simplex removal");
+    nb::class_<RPSiRUP>(m, "SiRUPParams",
+            "Experimental controls for SiRUP simplex removal")
+            .def(nb::init<>())
+            .def("__init__",
+                    [](RPSiRUP* p,
+                       std::optional<oin::ColumnRepr> col_repr,
+                       oin::MatrixTransposeStrategy transpose_strategy,
+                       bool in_place_compaction) {
+                        new (p) RPSiRUP();
+                        p->col_repr = col_repr;
+                        p->transpose_strategy = transpose_strategy;
+                        p->in_place_compaction = in_place_compaction;
+                    },
+                    nb::arg("col_repr").none() = nb::none(),
+                    nb::arg("transpose_strategy")
+                            = def_rp.sirup.transpose_strategy,
+                    nb::arg("in_place_compaction")
+                            = def_rp.sirup.in_place_compaction)
+            .def_rw("col_repr", &RPSiRUP::col_repr)
+            .def_rw("transpose_strategy",
+                    &RPSiRUP::transpose_strategy)
+            .def_rw("in_place_compaction",
+                    &RPSiRUP::in_place_compaction)
+            .def("__repr__", [](const RPSiRUP& self) {
+                std::stringstream ss;
+                ss << self;
+                return ss.str();
+            })
+            .def(nb::self == nb::self)
+            .def(nb::self != nb::self)
+            .def("__getstate__",
+                    [](const RPSiRUP& p) -> RPSiRUPTuple {
+                        return std::make_tuple(
+                                p.col_repr,
+                                static_cast<int>(p.transpose_strategy),
+                                p.in_place_compaction);
+                    })
+            .def("__setstate__",
+                    [](RPSiRUP& p, const RPSiRUPTuple& t) {
+                        new (&p) RPSiRUP();
+                        p.col_repr = std::get<0>(t);
+                        p.transpose_strategy
+                                = static_cast<oin::MatrixTransposeStrategy>(
+                                        std::get<1>(t));
+                        p.in_place_compaction = std::get<2>(t);
+                    })
+            .def("__setstate__",
+                    [](RPSiRUP& p, const RPTransposeTuple& t) {
+                        new (&p) RPSiRUP();
+                        p.col_repr = std::get<0>(t);
+                        p.transpose_strategy
+                                = static_cast<oin::MatrixTransposeStrategy>(
+                                        std::get<1>(t));
+                    });
 
     nb::class_<ReductionParams>(m, "ReductionParams",
             "Input recipe for a persistence reduction: basic knobs (n_threads, "

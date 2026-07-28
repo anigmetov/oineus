@@ -165,6 +165,71 @@ def test_empty_removal_preserves_dynamic_cache():
     assert stats.sirup.elapsed_total >= 0.0
 
 
+@pytest.mark.parametrize("clearing", [False, True])
+def test_in_place_compaction_matches_rebuild(clearing):
+    fil = freudenthal_fil(side=6, seed=94)
+    seeds = [0, len(fil) // 3, len(fil) // 2]
+    cells = list(fil.star_closure(seeds))
+    new_fil = fil.without_cells(cells)
+    base = reduced(fil, clearing)
+    rebuild = base.clone()
+    in_place = base.clone()
+
+    rebuild_params = oin.ReductionParams()
+    rebuild_params.sirup.in_place_compaction = False
+    rebuild_stats = oin.DecompositionManipStats()
+    rebuild.remove_simplices(
+        cells, rebuild_stats, 1, rebuild_params
+    )
+
+    in_place_params = oin.ReductionParams()
+    in_place_params.sirup.in_place_compaction = True
+    in_place_stats = oin.DecompositionManipStats()
+    in_place.remove_simplices(
+        cells, in_place_stats, 1, in_place_params
+    )
+
+    assert in_place == rebuild
+    assert rebuild_stats.sirup.n_removed == len(cells)
+    assert in_place_stats.sirup.n_removed == len(cells)
+    n_survivors = len(fil) - len(cells)
+    assert (
+        rebuild_stats.sirup.n_compaction_survivor_columns
+        == n_survivors
+    )
+    assert (
+        in_place_stats.sirup.n_compaction_survivor_columns
+        == n_survivors
+    )
+    assert (
+        in_place_stats.sirup.n_compaction_entries_r
+        == rebuild_stats.sirup.n_compaction_entries_r
+    )
+    assert (
+        in_place_stats.sirup.n_compaction_entries_v
+        == rebuild_stats.sirup.n_compaction_entries_v
+    )
+    assert (
+        in_place_stats.sirup.n_compaction_entries_d
+        == rebuild_stats.sirup.n_compaction_entries_d
+    )
+    assert rebuild_stats.sirup.n_compaction_column_moves == 0
+    assert (
+        rebuild_stats.sirup.n_compaction_column_copies
+        == 3 * n_survivors
+    )
+    assert (
+        in_place_stats.sirup.n_compaction_column_moves
+        == 3 * n_survivors
+    )
+    assert in_place_stats.sirup.n_compaction_column_copies == 0
+    assert diagram_dict(
+        in_place.diagram(new_fil, include_inf_points=True)
+    ) == diagram_dict(rebuild.diagram(new_fil, include_inf_points=True))
+    if not clearing:
+        assert in_place.is_reduced_consistent()
+
+
 @pytest.mark.parametrize("kind", ["freudenthal", "vr", "cube"])
 @pytest.mark.parametrize("clearing", [False, True])
 def test_random_star_removals(kind, clearing):

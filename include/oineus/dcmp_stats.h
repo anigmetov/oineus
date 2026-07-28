@@ -160,6 +160,15 @@ struct SiRUPStats : ManipulationStatsBase {
     double elapsed_update{0.0};
     double elapsed_compaction{0.0};
     long long n_removed{0};
+    // Logical survivor columns and sparse entries visited during compaction.
+    long long n_compaction_survivor_columns{0};
+    long long n_compaction_entries_r{0};
+    long long n_compaction_entries_v{0};
+    long long n_compaction_entries_d{0};
+    // Inner-column move assignments in the in-place path, and fresh columns
+    // rebuilt entry-by-entry in the baseline path, across R, V, and D.
+    long long n_compaction_column_moves{0};
+    long long n_compaction_column_copies{0};
 
     double elapsed_accounted() const
     {
@@ -176,6 +185,16 @@ inline std::ostream& operator<<(std::ostream& out, const SiRUPStats& s)
 {
     out << "SiRUPStats(n_removed = " << s.n_removed;
     out << ", n_col_ops = " << s.n_column_additions();
+    out << ", n_compaction_survivor_columns = "
+        << s.n_compaction_survivor_columns;
+    out << ", n_compaction_entries = (r = "
+        << s.n_compaction_entries_r;
+    out << ", v = " << s.n_compaction_entries_v;
+    out << ", d = " << s.n_compaction_entries_d << ")";
+    out << ", n_compaction_column_moves = "
+        << s.n_compaction_column_moves;
+    out << ", n_compaction_column_copies = "
+        << s.n_compaction_column_copies;
     out << ", elapsed_total = " << s.elapsed_total << "s";
     out << ", elapsed_accounted = " << s.elapsed_accounted() << "s";
     out << ", elapsed_unaccounted = " << s.elapsed_unaccounted() << "s";

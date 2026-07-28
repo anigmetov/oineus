@@ -1754,6 +1754,8 @@ namespace oineus {
         // representative cycles in V; column indices stay in filtration order,
         // matching Filtration::subfiltration over the survivors. Homology only
         // (throws on dualize). Provably minimal in column additions.
+        // params.sirup.in_place_compaction packs and renumbers survivor columns
+        // in their existing storage; false keeps the rebuild baseline for A/B.
         void remove_simplices(const std::vector<size_t>& cells_to_remove,
                               DecompositionManipStats& stats,
                               int n_threads = 1,
@@ -4909,38 +4911,95 @@ namespace oineus {
                 old_dim[static_cast<size_t>(c)] = d;
         n_scanned += static_cast<long long>(n_old);
 
-        MatrixData nR(n_new), nV(n_new), nD;
-        if (has_d_data_) nD.resize(n_new);
         std::vector<dim_type> new_dim(n_new, 0);
+        long long n_compaction_entries_r = 0;
+        long long n_compaction_entries_v = 0;
+        long long n_compaction_entries_d = 0;
+        long long n_compaction_column_moves = 0;
+        long long n_compaction_column_copies = 0;
 
-        auto renumber = [&](const IntSparseColumn& src, const char* what) {
-            IntSparseColumn out;
-            out.reserve(src.size());
-            for (Int r: src) {
-                size_t nr = old_to_new[static_cast<size_t>(r)];
-                if (nr == n_old)
-                    throw std::runtime_error(
-                            std::string("remove_simplices: internal error -- ")
-                            + what
-                            + " column of a survivor references a removed row");
-                out.push_back(static_cast<Int>(nr));
-            }
-            return out; // order-preserving relabel keeps it sorted
+        auto new_row = [&](Int r, const char* what) {
+            size_t nr = old_to_new[static_cast<size_t>(r)];
+            if (nr == n_old)
+                throw std::runtime_error(
+                        std::string("remove_simplices: internal error -- ")
+                        + what
+                        + " column of a survivor references a removed row");
+            return static_cast<Int>(nr);
         };
 
-        for (size_t c = 0; c < n_old; ++c) {
-            ++n_scanned;
-            if (dead[c]) continue;
-            size_t p = old_to_new[c];
-            new_dim[p] = old_dim[c];
-            nR[p] = renumber(r_data[c], "R");
-            nV[p] = renumber(v_data[c], "V");
-            if (has_d_data_) nD[p] = renumber(d_data[c], "D");
-        }
+        if (params.sirup.in_place_compaction) {
+            auto renumber_in_place = [&](IntSparseColumn& col,
+                                         const char* what) {
+                for (Int& r: col)
+                    r = new_row(r, what);
+            };
 
-        r_data = std::move(nR);
-        v_data = std::move(nV);
-        if (has_d_data_) d_data = std::move(nD);
+            size_t p = 0;
+            for (size_t c = 0; c < n_old; ++c) {
+                ++n_scanned;
+                if (dead[c]) continue;
+                new_dim[p] = old_dim[c];
+                n_compaction_entries_r +=
+                        static_cast<long long>(r_data[c].size());
+                n_compaction_entries_v +=
+                        static_cast<long long>(v_data[c].size());
+                if (has_d_data_)
+                    n_compaction_entries_d +=
+                            static_cast<long long>(d_data[c].size());
+                renumber_in_place(r_data[c], "R");
+                renumber_in_place(v_data[c], "V");
+                if (has_d_data_) renumber_in_place(d_data[c], "D");
+                if (p != c) {
+                    r_data[p] = std::move(r_data[c]);
+                    v_data[p] = std::move(v_data[c]);
+                    n_compaction_column_moves += 2;
+                    if (has_d_data_) {
+                        d_data[p] = std::move(d_data[c]);
+                        ++n_compaction_column_moves;
+                    }
+                }
+                ++p;
+            }
+            r_data.resize(n_new);
+            v_data.resize(n_new);
+            if (has_d_data_) d_data.resize(n_new);
+        }
+        else {
+            MatrixData nR(n_new), nV(n_new), nD;
+            if (has_d_data_) nD.resize(n_new);
+
+            auto renumber = [&](const IntSparseColumn& src,
+                                const char* what) {
+                IntSparseColumn out;
+                out.reserve(src.size());
+                for (Int r: src)
+                    out.push_back(new_row(r, what));
+                return out; // order-preserving relabel keeps it sorted
+            };
+
+            for (size_t c = 0; c < n_old; ++c) {
+                ++n_scanned;
+                if (dead[c]) continue;
+                size_t p = old_to_new[c];
+                new_dim[p] = old_dim[c];
+                n_compaction_entries_r +=
+                        static_cast<long long>(r_data[c].size());
+                n_compaction_entries_v +=
+                        static_cast<long long>(v_data[c].size());
+                if (has_d_data_)
+                    n_compaction_entries_d +=
+                            static_cast<long long>(d_data[c].size());
+                nR[p] = renumber(r_data[c], "R");
+                nV[p] = renumber(v_data[c], "V");
+                if (has_d_data_) nD[p] = renumber(d_data[c], "D");
+                n_compaction_column_copies += has_d_data_ ? 3 : 2;
+            }
+
+            r_data = std::move(nR);
+            v_data = std::move(nV);
+            if (has_d_data_) d_data = std::move(nD);
+        }
 
         // rebuild dimension blocks from new_dim (non-decreasing); missing dims
         // get an empty range (dim_last < dim_first) so dim loops skip them.
@@ -4983,6 +5042,13 @@ namespace oineus {
 
         stats.sirup.elapsed_compaction += compaction_timer.elapsed();
         stats.sirup.n_removed += static_cast<long long>(L.size());
+        stats.sirup.n_compaction_survivor_columns +=
+                static_cast<long long>(n_new);
+        stats.sirup.n_compaction_entries_r += n_compaction_entries_r;
+        stats.sirup.n_compaction_entries_v += n_compaction_entries_v;
+        stats.sirup.n_compaction_entries_d += n_compaction_entries_d;
+        stats.sirup.n_compaction_column_moves += n_compaction_column_moves;
+        stats.sirup.n_compaction_column_copies += n_compaction_column_copies;
         stats.sirup.n_column_additions_r += n_add_r;
         stats.sirup.n_column_additions_v += n_add_v;
         stats.sirup.n_queries += n_queries;

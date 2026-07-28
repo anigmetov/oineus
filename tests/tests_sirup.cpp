@@ -206,6 +206,53 @@ TEST_CASE("remove_simplices: grid filtration, random coface-closed removals")
     }
 }
 
+TEST_CASE("remove_simplices: in-place compaction matches rebuild")
+{
+    auto fil = grid_filtration(6, 94);
+    auto D = fil.boundary_matrix(1);
+    std::vector<size_t> seeds{0, D.size() / 3, D.size() / 2};
+    auto L = coface_closure(D, seeds);
+
+    for(bool clearing : {false, true}) {
+        Decomp base = reduced_fil(fil, clearing);
+        Decomp rebuild = base;
+        Decomp in_place = base;
+        oineus::DecompositionManipStats rebuild_stats, in_place_stats;
+        oineus::ReductionParams params;
+
+        params.sirup.in_place_compaction = false;
+        rebuild.remove_simplices(L, rebuild_stats, 1, params);
+        params.sirup.in_place_compaction = true;
+        in_place.remove_simplices(L, in_place_stats, 1, params);
+
+        REQUIRE(in_place == rebuild);
+        REQUIRE(in_place_stats.sirup.n_removed
+                == static_cast<long long>(L.size()));
+        REQUIRE(rebuild_stats.sirup.n_removed
+                == static_cast<long long>(L.size()));
+        const auto n_survivors =
+                static_cast<long long>(D.size() - L.size());
+        REQUIRE(rebuild_stats.sirup.n_compaction_survivor_columns
+                == n_survivors);
+        REQUIRE(in_place_stats.sirup.n_compaction_survivor_columns
+                == n_survivors);
+        REQUIRE(in_place_stats.sirup.n_compaction_entries_r
+                == rebuild_stats.sirup.n_compaction_entries_r);
+        REQUIRE(in_place_stats.sirup.n_compaction_entries_v
+                == rebuild_stats.sirup.n_compaction_entries_v);
+        REQUIRE(in_place_stats.sirup.n_compaction_entries_d
+                == rebuild_stats.sirup.n_compaction_entries_d);
+        REQUIRE(rebuild_stats.sirup.n_compaction_column_moves == 0);
+        REQUIRE(rebuild_stats.sirup.n_compaction_column_copies
+                == 3 * n_survivors);
+        REQUIRE(in_place_stats.sirup.n_compaction_column_moves
+                == 3 * n_survivors);
+        REQUIRE(in_place_stats.sirup.n_compaction_column_copies == 0);
+        if (not clearing)
+            REQUIRE(in_place.is_reduced_consistent());
+    }
+}
+
 TEST_CASE("remove_simplices: repeated successive removals stay correct")
 {
     // Keep a parallel boundary matrix D_cur compacted in lockstep with the
@@ -217,16 +264,38 @@ TEST_CASE("remove_simplices: repeated successive removals stay correct")
     std::mt19937 gen(7);
     oineus::DecompositionManipStats stats;
     stats.collect_nnz = false;
+    long long expected_survivor_columns = 0;
+    long long expected_column_moves = 0;
 
     for(int round = 0; round < 4 and D_cur.size() > 2; ++round) {
         std::uniform_int_distribution<size_t> pick(0, D_cur.size() - 1);
         std::vector<size_t> seeds{pick(gen)};
         auto L = coface_closure(D_cur, seeds);
+        auto n_survivors =
+                static_cast<long long>(D_cur.size() - L.size());
+        expected_survivor_columns += n_survivors;
+        std::vector<char> removed(D_cur.size(), 0);
+        for(size_t c : L)
+            removed[c] = 1;
+        bool after_first_removal = false;
+        long long n_shifted = 0;
+        for(size_t c = 0; c < D_cur.size(); ++c) {
+            if (removed[c])
+                after_first_removal = true;
+            else if (after_first_removal)
+                ++n_shifted;
+        }
+        expected_column_moves += 3 * n_shifted;
 
         dc.remove_simplices(L, stats, 1);
         D_cur = compact_boundary(D_cur, L);
 
         REQUIRE(dc.r_data.size() == D_cur.size());
+        REQUIRE(stats.sirup.n_compaction_survivor_columns
+                == expected_survivor_columns);
+        REQUIRE(stats.sirup.n_compaction_column_moves
+                == expected_column_moves);
+        REQUIRE(stats.sirup.n_compaction_column_copies == 0);
         REQUIRE(is_matrix_reduced(dc.r_data));
         REQUIRE(pairing(dc.r_data) == pairing(reduce_pairing_only(D_cur)));
         REQUIRE(dc.is_reduced_consistent());

@@ -143,6 +143,9 @@ namespace oineus {
             std::optional<ColumnRepr> col_repr;
             MatrixTransposeStrategy transpose_strategy{
                     MatrixTransposeStrategy::Auto};
+            // A/B control for dense survivor compaction. false keeps the
+            // allocation-and-rebuild baseline.
+            bool in_place_compaction{true};
         };
 
         // Rarely-tuned knobs, grouped so the top level stays small
@@ -291,7 +294,8 @@ namespace oineus {
             out << *p.col_repr;
         else
             out << "inherit";
-        out << ", transpose_strategy = " << p.transpose_strategy << ")";
+        out << ", transpose_strategy = " << p.transpose_strategy;
+        out << ", in_place_compaction = " << p.in_place_compaction << ")";
         return out;
     }
 
@@ -299,7 +303,8 @@ namespace oineus {
                            const ReductionParams::SiRUP& b)
     {
         return a.col_repr == b.col_repr
-            && a.transpose_strategy == b.transpose_strategy;
+            && a.transpose_strategy == b.transpose_strategy
+            && a.in_place_compaction == b.in_place_compaction;
     }
 
     inline bool operator!=(const ReductionParams::SiRUP& a,

@@ -249,7 +249,11 @@ void init_oineus_dcmp_stats(nb::module_& m)
                         s.n_cleared = std::get<5>(t);
                     });
 
-    using SiRUPState = std::tuple<BaseState, double, double, long long>;
+    using SiRUPState = std::tuple<
+            BaseState, double, double, long long, long long, long long,
+            long long, long long, long long, long long>;
+    using PreviousSiRUPState
+            = std::tuple<BaseState, double, double, long long>;
     using OldSiRUPState
             = std::tuple<OldBaseState, double, double, long long>;
     nb::class_<SiRUP, Base>(m, "SiRUPStats")
@@ -257,6 +261,18 @@ void init_oineus_dcmp_stats(nb::module_& m)
             .def_rw("elapsed_update", &SiRUP::elapsed_update)
             .def_rw("elapsed_compaction", &SiRUP::elapsed_compaction)
             .def_rw("n_removed", &SiRUP::n_removed)
+            .def_rw("n_compaction_survivor_columns",
+                    &SiRUP::n_compaction_survivor_columns)
+            .def_rw("n_compaction_entries_r",
+                    &SiRUP::n_compaction_entries_r)
+            .def_rw("n_compaction_entries_v",
+                    &SiRUP::n_compaction_entries_v)
+            .def_rw("n_compaction_entries_d",
+                    &SiRUP::n_compaction_entries_d)
+            .def_rw("n_compaction_column_moves",
+                    &SiRUP::n_compaction_column_moves)
+            .def_rw("n_compaction_column_copies",
+                    &SiRUP::n_compaction_column_copies)
             .def("elapsed_accounted", &SiRUP::elapsed_accounted)
             .def("elapsed_unaccounted", &SiRUP::elapsed_unaccounted)
             .def("__repr__", [](const SiRUP& self) {
@@ -268,10 +284,31 @@ void init_oineus_dcmp_stats(nb::module_& m)
                     [base_state](const SiRUP& s) -> SiRUPState {
                         return std::make_tuple(
                                 base_state(s), s.elapsed_update,
-                                s.elapsed_compaction, s.n_removed);
+                                s.elapsed_compaction, s.n_removed,
+                                s.n_compaction_survivor_columns,
+                                s.n_compaction_entries_r,
+                                s.n_compaction_entries_v,
+                                s.n_compaction_entries_d,
+                                s.n_compaction_column_moves,
+                                s.n_compaction_column_copies);
                     })
             .def("__setstate__",
                     [set_base_state](SiRUP& s, const SiRUPState& t) {
+                        new (&s) SiRUP();
+                        set_base_state(s, std::get<0>(t));
+                        s.elapsed_update = std::get<1>(t);
+                        s.elapsed_compaction = std::get<2>(t);
+                        s.n_removed = std::get<3>(t);
+                        s.n_compaction_survivor_columns = std::get<4>(t);
+                        s.n_compaction_entries_r = std::get<5>(t);
+                        s.n_compaction_entries_v = std::get<6>(t);
+                        s.n_compaction_entries_d = std::get<7>(t);
+                        s.n_compaction_column_moves = std::get<8>(t);
+                        s.n_compaction_column_copies = std::get<9>(t);
+                    })
+            .def("__setstate__",
+                    [set_base_state](SiRUP& s,
+                                     const PreviousSiRUPState& t) {
                         new (&s) SiRUP();
                         set_base_state(s, std::get<0>(t));
                         s.elapsed_update = std::get<1>(t);
