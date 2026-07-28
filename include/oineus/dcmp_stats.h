@@ -14,6 +14,8 @@ namespace oineus {
 struct ManipulationStatsBase {
     double elapsed_total{0.0};
     double elapsed_row_index_build{0.0};
+    // Nested in method-specific stages. Times only sparse R/V XOR kernels.
+    double elapsed_column_additions{0.0};
     long long n_row_index_builds{0};
 
     long long n_column_additions_r{0};
@@ -48,6 +50,8 @@ inline std::ostream& operator<<(std::ostream& out,
     out << ", elapsed_total = " << s.elapsed_total << "s";
     out << ", elapsed_row_index_build = "
         << s.elapsed_row_index_build << "s";
+    out << ", elapsed_column_additions = "
+        << s.elapsed_column_additions << "s";
     out << ", n_row_index_builds = " << s.n_row_index_builds;
     out << ", column_repr = " << s.column_repr;
     out << ", transpose_strategy = " << s.transpose_strategy;

@@ -128,7 +128,11 @@ void init_oineus_common(nb::module_& m)
                    "paper's greedy cost-aware heuristic");
 
     using ReductionTimings = oin::ReductionTimings;
-    using TimingsStateTuple = std::tuple<double, double, double, double, double, double>;
+    using TimingsStateTuple = std::tuple<
+            double, double, double, long long, long long, double, double,
+            double, double>;
+    using OldTimingsStateTuple
+            = std::tuple<double, double, double, double, double, double>;
 
     nb::class_<ReductionTimings>(m, "ReductionTimings",
             "Per-phase wall-clock breakdown (seconds) of the last reduce() call, "
@@ -138,6 +142,14 @@ void init_oineus_common(nb::module_& m)
             .def(nb::init<>())
             .def_rw("prepare", &ReductionTimings::prepare, "build the working atomic-pointer matrix (parallel only)")
             .def_rw("reduce", &ReductionTimings::reduce, "the reduction itself (serial loop or parallel threads)")
+            .def_rw("elapsed_column_additions",
+                    &ReductionTimings::elapsed_column_additions,
+                    "Cumulative time inside sparse R/V addition kernels; parallel "
+                    "reduction sums worker-local durations")
+            .def_rw("n_column_additions_r",
+                    &ReductionTimings::n_column_additions_r)
+            .def_rw("n_column_additions_v",
+                    &ReductionTimings::n_column_additions_v)
             .def_rw("bauer", &ReductionTimings::bauer, "Bauer-trick fill of cleared V columns (only when V materialized under clearing)")
             .def_rw("restore_elz", &ReductionTimings::restore_elz, "ELZ-restore phase (only if dims_to_restore_elz set)")
             .def_rw("copy_back", &ReductionTimings::copy_back, "move working matrix back into r_data/v_data (parallel only)")
@@ -145,19 +157,38 @@ void init_oineus_common(nb::module_& m)
             .def_prop_ro("reduction_total", &ReductionTimings::reduction_total,
                     "Total reduction wall-clock across every phase -- comparable across serial and parallel paths.")
             .def_prop_ro("total", &ReductionTimings::total, "Synonym for reduction_total.")
+            .def("n_column_additions",
+                    &ReductionTimings::n_column_additions)
             .def("reset", &ReductionTimings::reset)
             .def("__repr__", [](const ReductionTimings& self) { std::stringstream ss; ss << self; return ss.str(); })
             .def("__getstate__", [](const ReductionTimings& t) -> TimingsStateTuple {
-                return std::make_tuple(t.prepare, t.reduce, t.bauer, t.restore_elz, t.copy_back, t.copy_pivots);
+                return std::make_tuple(
+                        t.prepare, t.reduce, t.elapsed_column_additions,
+                        t.n_column_additions_r, t.n_column_additions_v,
+                        t.bauer, t.restore_elz, t.copy_back, t.copy_pivots);
             })
             .def("__setstate__", [](ReductionTimings& t, const TimingsStateTuple& s) {
                 new (&t) ReductionTimings();
                 t.prepare     = std::get<0>(s);
                 t.reduce      = std::get<1>(s);
-                t.bauer       = std::get<2>(s);
-                t.restore_elz = std::get<3>(s);
-                t.copy_back   = std::get<4>(s);
-                t.copy_pivots = std::get<5>(s);
+                t.elapsed_column_additions = std::get<2>(s);
+                t.n_column_additions_r = std::get<3>(s);
+                t.n_column_additions_v = std::get<4>(s);
+                t.bauer       = std::get<5>(s);
+                t.restore_elz = std::get<6>(s);
+                t.copy_back   = std::get<7>(s);
+                t.copy_pivots = std::get<8>(s);
+            })
+            .def("__setstate__",
+                    [](ReductionTimings& t,
+                       const OldTimingsStateTuple& s) {
+                        new (&t) ReductionTimings();
+                        t.prepare = std::get<0>(s);
+                        t.reduce = std::get<1>(s);
+                        t.bauer = std::get<2>(s);
+                        t.restore_elz = std::get<3>(s);
+                        t.copy_back = std::get<4>(s);
+                        t.copy_pivots = std::get<5>(s);
             });
 
     using UComputeTimings = oin::UComputeTimings;

@@ -18,6 +18,12 @@ namespace oineus {
 struct ReductionTimings {
     double prepare {0.0};       // build the working atomic-pointer matrix; parallel only
     double reduce {0.0};        // the reduction itself (serial loop or parallel threads)
+    // Cumulative sparse R/V XOR-kernel time, nested in reduce for serial runs.
+    // Parallel reduction sums worker-local durations, so this may exceed reduce.
+    // Excludes cache loading, materialization, and optional ELZ restoration.
+    double elapsed_column_additions {0.0};
+    long long n_column_additions_r {0};
+    long long n_column_additions_v {0};
     double bauer {0.0};         // Bauer-trick fill of cleared V columns (V[s] = R[piv(s)]);
                                 // only when V is materialized under clearing (do_restore / keep_working)
     double restore_elz {0.0};   // ELZ-restore phase; only if dims_to_restore_elz is set
@@ -33,6 +39,11 @@ struct ReductionTimings {
     // Synonym for reduction_total().
     double total() const { return reduction_total(); }
 
+    long long n_column_additions() const
+    {
+        return n_column_additions_r + n_column_additions_v;
+    }
+
     void reset() { *this = ReductionTimings{}; }
 };
 
@@ -41,6 +52,11 @@ inline std::ostream& operator<<(std::ostream& out, const ReductionTimings& t)
     out << "ReductionTimings(total = " << t.reduction_total() << "s";
     out << ", prepare = " << t.prepare;
     out << ", reduce = " << t.reduce;
+    out << ", elapsed_column_additions = "
+        << t.elapsed_column_additions;
+    out << ", n_column_additions = " << t.n_column_additions();
+    out << " (r = " << t.n_column_additions_r
+        << ", v = " << t.n_column_additions_v << ")";
     out << ", bauer = " << t.bauer;
     out << ", restore_elz = " << t.restore_elz;
     out << ", copy_back = " << t.copy_back;

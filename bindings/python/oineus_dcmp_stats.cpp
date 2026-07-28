@@ -10,18 +10,40 @@ void init_oineus_dcmp_stats(nb::module_& m)
     using Stats = oin::DecompositionManipStats;
 
     using BaseState = std::tuple<
+            double, double, double, long long, long long, long long,
+            long long, long long, size_t, size_t, size_t, size_t, int, int>;
+    using OldBaseState = std::tuple<
             double, double, long long, long long, long long, long long,
             long long, size_t, size_t, size_t, size_t, int, int>;
     auto base_state = [](const Base& s) -> BaseState {
         return std::make_tuple(
                 s.elapsed_total, s.elapsed_row_index_build,
-                s.n_row_index_builds, s.n_column_additions_r,
-                s.n_column_additions_v, s.n_queries, s.n_columns_scanned,
-                s.nnz_r_before, s.nnz_r_after, s.nnz_v_before, s.nnz_v_after,
+                s.elapsed_column_additions, s.n_row_index_builds,
+                s.n_column_additions_r, s.n_column_additions_v,
+                s.n_queries, s.n_columns_scanned, s.nnz_r_before,
+                s.nnz_r_after, s.nnz_v_before, s.nnz_v_after,
                 static_cast<int>(s.column_repr),
                 static_cast<int>(s.transpose_strategy));
     };
     auto set_base_state = [](Base& s, const BaseState& t) {
+        s.elapsed_total = std::get<0>(t);
+        s.elapsed_row_index_build = std::get<1>(t);
+        s.elapsed_column_additions = std::get<2>(t);
+        s.n_row_index_builds = std::get<3>(t);
+        s.n_column_additions_r = std::get<4>(t);
+        s.n_column_additions_v = std::get<5>(t);
+        s.n_queries = std::get<6>(t);
+        s.n_columns_scanned = std::get<7>(t);
+        s.nnz_r_before = std::get<8>(t);
+        s.nnz_r_after = std::get<9>(t);
+        s.nnz_v_before = std::get<10>(t);
+        s.nnz_v_after = std::get<11>(t);
+        s.column_repr
+                = static_cast<oin::ColumnRepr>(std::get<12>(t));
+        s.transpose_strategy
+                = static_cast<oin::MatrixTransposeStrategy>(std::get<13>(t));
+    };
+    auto set_old_base_state = [](Base& s, const OldBaseState& t) {
         s.elapsed_total = std::get<0>(t);
         s.elapsed_row_index_build = std::get<1>(t);
         s.n_row_index_builds = std::get<2>(t);
@@ -46,6 +68,9 @@ void init_oineus_dcmp_stats(nb::module_& m)
                     "Direct Timer measurement around the public operation")
             .def_rw("elapsed_row_index_build",
                     &Base::elapsed_row_index_build)
+            .def_rw("elapsed_column_additions",
+                    &Base::elapsed_column_additions,
+                    "Time inside sparse R/V addition kernels; nested in method stages")
             .def_rw("n_row_index_builds", &Base::n_row_index_builds)
             .def_rw("n_column_additions_r",
                     &Base::n_column_additions_r)
@@ -72,10 +97,18 @@ void init_oineus_dcmp_stats(nb::module_& m)
                     [set_base_state](Base& s, const BaseState& t) {
                         new (&s) Base();
                         set_base_state(s, t);
+                    })
+            .def("__setstate__",
+                    [set_old_base_state](Base& s,
+                                         const OldBaseState& t) {
+                        new (&s) Base();
+                        set_old_base_state(s, t);
                     });
 
     using VineyardsState
             = std::tuple<BaseState, double, long long>;
+    using OldVineyardsState
+            = std::tuple<OldBaseState, double, long long>;
     nb::class_<Vineyards, Base>(m, "VineyardsStats")
             .def(nb::init<>())
             .def_rw("elapsed_transpose", &Vineyards::elapsed_transpose)
@@ -100,11 +133,22 @@ void init_oineus_dcmp_stats(nb::module_& m)
                         set_base_state(s, std::get<0>(t));
                         s.elapsed_transpose = std::get<1>(t);
                         s.n_transpositions = std::get<2>(t);
+                    })
+            .def("__setstate__",
+                    [set_old_base_state](Vineyards& s,
+                                         const OldVineyardsState& t) {
+                        new (&s) Vineyards();
+                        set_old_base_state(s, std::get<0>(t));
+                        s.elapsed_transpose = std::get<1>(t);
+                        s.n_transpositions = std::get<2>(t);
                     });
 
     using MovesState = std::tuple<
             BaseState, double, double, double, long long, long long, size_t,
             size_t>;
+    using OldMovesState = std::tuple<
+            OldBaseState, double, double, double, long long, long long,
+            size_t, size_t>;
     nb::class_<Moves, Base>(m, "MoveSchedulesStats")
             .def(nb::init<>())
             .def_rw("elapsed_schedule_build",
@@ -141,10 +185,25 @@ void init_oineus_dcmp_stats(nb::module_& m)
                         s.n_candidate_scores = std::get<5>(t);
                         s.initial_footrule = std::get<6>(t);
                         s.final_footrule = std::get<7>(t);
+                    })
+            .def("__setstate__",
+                    [set_old_base_state](Moves& s,
+                                         const OldMovesState& t) {
+                        new (&s) Moves();
+                        set_old_base_state(s, std::get<0>(t));
+                        s.elapsed_schedule_build = std::get<1>(t);
+                        s.elapsed_move = std::get<2>(t);
+                        s.elapsed_permute = std::get<3>(t);
+                        s.n_moves = std::get<4>(t);
+                        s.n_candidate_scores = std::get<5>(t);
+                        s.initial_footrule = std::get<6>(t);
+                        s.final_footrule = std::get<7>(t);
                     });
 
     using WarmState
             = std::tuple<BaseState, double, double, double, double, long long>;
+    using OldWarmState = std::tuple<
+            OldBaseState, double, double, double, double, long long>;
     nb::class_<Warm, Base>(m, "WarmStartsStats")
             .def(nb::init<>())
             .def_rw("elapsed_permute", &Warm::elapsed_permute)
@@ -177,9 +236,22 @@ void init_oineus_dcmp_stats(nb::module_& m)
                         s.elapsed_rereduce = std::get<3>(t);
                         s.elapsed_resize = std::get<4>(t);
                         s.n_cleared = std::get<5>(t);
+                    })
+            .def("__setstate__",
+                    [set_old_base_state](Warm& s,
+                                         const OldWarmState& t) {
+                        new (&s) Warm();
+                        set_old_base_state(s, std::get<0>(t));
+                        s.elapsed_permute = std::get<1>(t);
+                        s.elapsed_make_upper_triangular = std::get<2>(t);
+                        s.elapsed_rereduce = std::get<3>(t);
+                        s.elapsed_resize = std::get<4>(t);
+                        s.n_cleared = std::get<5>(t);
                     });
 
     using SiRUPState = std::tuple<BaseState, double, double, long long>;
+    using OldSiRUPState
+            = std::tuple<OldBaseState, double, double, long long>;
     nb::class_<SiRUP, Base>(m, "SiRUPStats")
             .def(nb::init<>())
             .def_rw("elapsed_update", &SiRUP::elapsed_update)
@@ -202,6 +274,15 @@ void init_oineus_dcmp_stats(nb::module_& m)
                     [set_base_state](SiRUP& s, const SiRUPState& t) {
                         new (&s) SiRUP();
                         set_base_state(s, std::get<0>(t));
+                        s.elapsed_update = std::get<1>(t);
+                        s.elapsed_compaction = std::get<2>(t);
+                        s.n_removed = std::get<3>(t);
+                    })
+            .def("__setstate__",
+                    [set_old_base_state](SiRUP& s,
+                                         const OldSiRUPState& t) {
+                        new (&s) SiRUP();
+                        set_old_base_state(s, std::get<0>(t));
                         s.elapsed_update = std::get<1>(t);
                         s.elapsed_compaction = std::get<2>(t);
                         s.n_removed = std::get<3>(t);

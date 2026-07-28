@@ -351,6 +351,9 @@ namespace oineus {
         const int thread_id;
         long int n_right_pivots {0};
         long int n_cleared {0};
+        long long n_column_additions_r {0};
+        long long n_column_additions_v {0};
+        double elapsed_column_additions {0.0};
 
 #ifdef OINEUS_GATHER_ADD_STATS
         using AddStats = std::map<std::pair<size_t, size_t>, size_t>;

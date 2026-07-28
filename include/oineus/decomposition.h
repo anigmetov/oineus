@@ -329,7 +329,13 @@ namespace oineus {
                                             static_cast<Int>(pivot_idx))).first;
                         }
                         load_cache();
+                        Timer addition_timer;
                         MatrixTraits::add_to_cached(&cache_it->second, cached_reduced_col);
+                        stats.elapsed_column_additions
+                                += addition_timer.elapsed();
+                        ++stats.n_column_additions_r;
+                        if (params.compute_v)
+                            ++stats.n_column_additions_v;
 #ifdef OINEUS_COLUMN_TRACE
                         // apparent-null pivot used as a left-reducer: record the touch
                         // (its working-matrix cost is 0 -- regenerated into a per-thread
@@ -357,7 +363,13 @@ namespace oineus {
                         stats.v_column_summand_sizes[{MatrixTraits::v_column_size(*pivot_col), MatrixTraits::v_column_size(cached_reduced_col)}]++;
 #endif
                         // pivot to the left: kill lowest one in current column
+                        Timer addition_timer;
                         MatrixTraits::add_to_cached(pivot_col, cached_reduced_col);
+                        stats.elapsed_column_additions
+                                += addition_timer.elapsed();
+                        ++stats.n_column_additions_r;
+                        if (params.compute_v)
+                            ++stats.n_column_additions_v;
                         logger->debug("thread {}, column = {}, added pivot to the left OK", thread_idx, current_column_idx);
                         needs_update = true;
                     } else if (pivot_idx > current_column_idx) {
@@ -1768,7 +1780,8 @@ namespace oineus {
                                    std::vector<Int>& pivots,
                                    typename RTraits::CachedColumn& red_work,
                                    typename RTraits::CachedColumn& mir_work,
-                                   long long& n_add_red, long long& n_add_mir);
+                                   long long& n_add_red, long long& n_add_mir,
+                                   double& elapsed_column_additions);
 
         // Internal manipulation entry points share one pair of working columns
         // across a whole vineyard or move schedule.
@@ -1811,7 +1824,8 @@ namespace oineus {
         void rereduce_warm_(bool use_clearing,
                             detail::ManipulationScratch<RTraits>& scratch,
                             long long& n_add_r, long long& n_add_v,
-                            long long& n_cleared);
+                            long long& n_cleared,
+                            double& elapsed_column_additions);
 
         static bool is_unit_upper_triangular_(const MatrixData& m);
         static bool is_unit_upper_triangular_after_permutation_(
@@ -1863,7 +1877,8 @@ namespace oineus {
         static void col_add_indexed_(MatrixData& m, MatrixData& ri, size_t dst,
                                      const IntSparseColumn& src_col,
                                      typename RTraits::CachedColumn& work,
-                                     IntSparseColumn& materialized);
+                                     IntSparseColumn& materialized,
+                                     double& elapsed_column_additions);
         template<class RTraits> static void
         store_indexed_work_(MatrixData& m, MatrixData& ri, size_t dst,
                             const typename RTraits::CachedColumn& work,
@@ -2549,14 +2564,19 @@ namespace oineus {
 #ifdef OINEUS_GATHER_ADD_STATS
                         stats.r_column_summand_sizes[{MatrixTraits::r_column_size(r_data[pivot]), MatrixTraits::r_column_size(cached_r_col)}]++;
 #endif
+                        Timer addition_timer;
                         MatrixTraits::add_to_cached(r_data[pivot], cached_r_col);
+                        ++timings_.n_column_additions_r;
 
                         if (params.compute_v) {
 #ifdef OINEUS_GATHER_ADD_STATS
                             stats.v_column_summand_sizes[{MatrixTraits::v_column_size(v_data[pivot]), MatrixTraits::v_column_size(cached_v_col)}]++;
 #endif
                             MatrixTraits::add_to_cached(v_data[pivot], cached_v_col);
+                            ++timings_.n_column_additions_v;
                         }
+                        timings_.elapsed_column_additions
+                                += addition_timer.elapsed();
 
                         if (params.compute_u)
                             u_data_t[pivot].push_back(i);
@@ -2699,12 +2719,14 @@ namespace oineus {
             std::vector<Int>& pivots, long long& n_add_red,
             long long& n_add_mir)
     {
+        double elapsed_column_additions = 0.0;
         dispatch_r_traits_(col_repr_, [&](auto tag) {
             using RTraits = typename decltype(tag)::type;
             detail::ManipulationScratch<RTraits> scratch(n_rows);
             reduce_column_with_pivots_<RTraits>(red, mir, col, pivots,
                                                 scratch.r_work, scratch.v_work,
-                                                n_add_red, n_add_mir);
+                                                n_add_red, n_add_mir,
+                                                elapsed_column_additions);
         });
     }
 
@@ -2713,7 +2735,7 @@ namespace oineus {
             MatrixData& red, MatrixData& mir, size_t col,
             std::vector<Int>& pivots, typename RTraits::CachedColumn& red_work,
             typename RTraits::CachedColumn& mir_work, long long& n_add_red,
-            long long& n_add_mir)
+            long long& n_add_mir, double& elapsed_column_additions)
     {
         RTraits::load_to_cache(red[col], red_work);
         RTraits::load_to_cache(mir[col], mir_work);
@@ -2729,10 +2751,12 @@ namespace oineus {
                 break;
             }
             if (static_cast<size_t>(piv) == col) break; // already owns this low
+            Timer addition_timer;
             RTraits::add_to_cached(red[piv], red_work);
             ++n_add_red;
             RTraits::add_to_cached(mir[piv], mir_work);
             ++n_add_mir;
+            elapsed_column_additions += addition_timer.elapsed();
         }
         RTraits::load_from_cache(red_work, red[col]);
         RTraits::load_from_cache(mir_work, mir[col]);
@@ -2836,10 +2860,13 @@ namespace oineus {
     void VRUDecomposition<Int>::col_add_indexed_(
             MatrixData& m, MatrixData& ri, size_t dst,
             const IntSparseColumn& src_col,
-            typename RTraits::CachedColumn& work, IntSparseColumn& materialized)
+            typename RTraits::CachedColumn& work, IntSparseColumn& materialized,
+            double& elapsed_column_additions)
     {
         RTraits::load_to_cache(m[dst], work);
+        Timer addition_timer;
         RTraits::add_to_cached(src_col, work);
+        elapsed_column_additions += addition_timer.elapsed();
         store_indexed_work_<RTraits>(m, ri, dst, work, materialized);
     }
 
@@ -3140,12 +3167,14 @@ namespace oineus {
 
         auto add_r = [&](size_t src, size_t dst) {
             col_add_indexed_<RTraits>(r_data, ri_r_, dst, r_data[src],
-                                      scratch.r_work, scratch.r_materialized);
+                                      scratch.r_work, scratch.r_materialized,
+                                      stats.elapsed_column_additions);
             ++n_add_r;
         };
         auto add_v = [&](size_t src, size_t dst) {
             col_add_indexed_<RTraits>(v_data, ri_v_, dst, v_data[src],
-                                      scratch.v_work, scratch.v_materialized);
+                                      scratch.v_work, scratch.v_materialized,
+                                      stats.elapsed_column_additions);
             ++n_add_v;
         };
 
@@ -3388,6 +3417,8 @@ namespace oineus {
                     += vineyard_stats.n_column_additions_r;
             stats.n_column_additions_v
                     += vineyard_stats.n_column_additions_v;
+            stats.elapsed_column_additions
+                    += vineyard_stats.elapsed_column_additions;
             stats.n_queries += vineyard_stats.n_queries;
             stats.n_columns_scanned += vineyard_stats.n_columns_scanned;
             stats.elapsed_row_index_build
@@ -3479,19 +3510,23 @@ namespace oineus {
                     col_swap_external_indexed_(v_data, ri_v_, c, donor_v);
                     col_add_indexed_<RTraits>(r_data, ri_r_, c, donor_r,
                                               scratch.r_work,
-                                              scratch.r_materialized);
+                                              scratch.r_materialized,
+                                              stats.elapsed_column_additions);
                     col_add_indexed_<RTraits>(v_data, ri_v_, c, donor_v,
                                               scratch.v_work,
-                                              scratch.v_materialized);
+                                              scratch.v_materialized,
+                                              stats.elapsed_column_additions);
                     donor_low = donor_r.empty() ? Int(-1) : donor_r.back();
                 }
                 else {
                     col_add_indexed_<RTraits>(r_data, ri_r_, c, donor_r,
                                               scratch.r_work,
-                                              scratch.r_materialized);
+                                              scratch.r_materialized,
+                                              stats.elapsed_column_additions);
                     col_add_indexed_<RTraits>(v_data, ri_v_, c, donor_v,
                                               scratch.v_work,
-                                              scratch.v_materialized);
+                                              scratch.v_materialized,
+                                              stats.elapsed_column_additions);
                 }
                 ++n_add_r;
                 ++n_add_v;
@@ -3633,6 +3668,8 @@ namespace oineus {
                     += vineyard_stats.n_column_additions_r;
             stats.n_column_additions_v
                     += vineyard_stats.n_column_additions_v;
+            stats.elapsed_column_additions
+                    += vineyard_stats.elapsed_column_additions;
             stats.n_queries += vineyard_stats.n_queries;
             stats.n_columns_scanned += vineyard_stats.n_columns_scanned;
             stats.elapsed_row_index_build
@@ -3695,8 +3732,10 @@ namespace oineus {
                     RTraits::load_to_cache(v_data[i], scratch.v_work);
                     moved_column_cached = true;
                 }
+                Timer addition_timer;
                 RTraits::add_to_cached(r_data[k], scratch.r_work);
                 RTraits::add_to_cached(v_data[k], scratch.v_work);
+                stats.elapsed_column_additions += addition_timer.elapsed();
                 // The matrix row index is intentionally updated only once
                 // below. Track the queried interval locally while the selected
                 // working column remains cached.
@@ -3774,8 +3813,10 @@ namespace oineus {
                     cached_dst = dst;
                 }
                 work.erase(right);
+                Timer addition_timer;
                 RTraits::add_to_cached(r_data[src], scratch.r_work);
                 RTraits::add_to_cached(v_data[src], scratch.v_work);
+                stats.elapsed_column_additions += addition_timer.elapsed();
                 ++n_add_r;
                 ++n_add_v;
                 n_scanned += static_cast<long long>(r_data[src].size()
@@ -4256,7 +4297,8 @@ namespace oineus {
     template<class Int> template<class RTraits>
     void VRUDecomposition<Int>::rereduce_warm_(
             bool use_clearing, detail::ManipulationScratch<RTraits>& scratch,
-            long long& n_add_r, long long& n_add_v, long long& n_cleared)
+            long long& n_add_r, long long& n_add_v, long long& n_cleared,
+            double& elapsed_column_additions)
     {
         const size_t n = r_data.size();
         _pivots.assign(n_rows, Int(-1));
@@ -4275,7 +4317,8 @@ namespace oineus {
             for (size_t c = 0; c < n; ++c)
                 reduce_column_with_pivots_<RTraits>(
                         r_data, v_data, c, _pivots, scratch.r_work,
-                        scratch.v_work, n_add_r, n_add_v);
+                        scratch.v_work, n_add_r, n_add_v,
+                        elapsed_column_additions);
             return;
         }
 
@@ -4294,7 +4337,8 @@ namespace oineus {
                 }
                 reduce_column_with_pivots_<RTraits>(
                         r_data, v_data, c, _pivots, scratch.r_work,
-                        scratch.v_work, n_add_r, n_add_v);
+                        scratch.v_work, n_add_r, n_add_v,
+                        elapsed_column_additions);
             }
         }
     }
@@ -4393,7 +4437,8 @@ namespace oineus {
             for (size_t c = 0; c < n; ++c)
                 reduce_column_with_pivots_<RTraits>(v_data, r_data, c, vpiv,
                                                     scratch.v_work,
-                                                    scratch.r_work, av, ar);
+                                                    scratch.r_work, av, ar,
+                                                    stats.elapsed_column_additions);
 
             MatrixData nV(n), nR(n), nD(n);
             for (size_t j = 0; j < n; ++j) {
@@ -4433,7 +4478,9 @@ namespace oineus {
 
         // Final Algorithm 3 reduction of R, recording column operations into V.
         Timer t_re;
-        rereduce_warm_<RTraits>(use_clearing, scratch, ar, av, n_cleared);
+        rereduce_warm_<RTraits>(
+                use_clearing, scratch, ar, av, n_cleared,
+                stats.elapsed_column_additions);
         stats.elapsed_rereduce += t_re.elapsed();
 
         is_reduced = true;
@@ -4602,7 +4649,9 @@ namespace oineus {
             // Step 4: re-reduce R over the warm basis.
             Timer t_re;
             long long ar = 0, av = 0, n_cleared = 0;
-            rereduce_warm_<RTraits>(use_clearing, scratch, ar, av, n_cleared);
+            rereduce_warm_<RTraits>(
+                    use_clearing, scratch, ar, av, n_cleared,
+                    stats.warm_starts.elapsed_column_additions);
             stats.warm_starts.elapsed_rereduce += t_re.elapsed();
 
             is_reduced = true;
@@ -4813,13 +4862,17 @@ namespace oineus {
                     // index).
                     if (not r_data[bk].empty()) {
                         RTraits::load_to_cache(r_data[i], scratch.r_work);
+                        Timer addition_timer;
                         RTraits::add_to_cached(r_data[bk], scratch.r_work);
+                        stats.sirup.elapsed_column_additions
+                                += addition_timer.elapsed();
                         RTraits::load_from_cache(scratch.r_work, r_data[i]);
                         ++n_add_r;
                     }
                     col_add_indexed_<RTraits>(v_data, ri_v_, i, v_data[bk],
                                               scratch.v_work,
-                                              scratch.v_materialized);
+                                              scratch.v_materialized,
+                                              stats.sirup.elapsed_column_additions);
                     ++n_add_v;
                     n_scanned += 2;
                 }
@@ -5067,6 +5120,12 @@ namespace oineus {
             throw oineus::interrupted_exception{};
 
         timings_.reduce = timer_reduction.elapsed();
+        for (const auto& s: stats) {
+            timings_.n_column_additions_r += s.n_column_additions_r;
+            timings_.n_column_additions_v += s.n_column_additions_v;
+            timings_.elapsed_column_additions
+                    += s.elapsed_column_additions;
+        }
 
         if (params.verbose) {
             long total_cleared = 0;
@@ -5263,6 +5322,12 @@ namespace oineus {
             throw oineus::interrupted_exception{};
 
         timings_.reduce = timer_reduction.elapsed();
+        for (const auto& s: stats) {
+            timings_.n_column_additions_r += s.n_column_additions_r;
+            timings_.n_column_additions_v += s.n_column_additions_v;
+            timings_.elapsed_column_additions
+                    += s.elapsed_column_additions;
+        }
 
         if (params.verbose) {
             long total_cleared = 0;

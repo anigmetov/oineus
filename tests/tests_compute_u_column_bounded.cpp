@@ -408,7 +408,11 @@ TEST_CASE("ReductionTimings.reduction_total includes the bauer phase")
     oineus::ReductionTimings t;
     t.prepare = 1.0; t.reduce = 2.0; t.bauer = 4.0;
     t.restore_elz = 8.0; t.copy_back = 16.0; t.copy_pivots = 32.0;
+    t.elapsed_column_additions = 64.0;
+    t.n_column_additions_r = 3;
+    t.n_column_additions_v = 4;
     REQUIRE(t.reduction_total() == 63.0);  // fails if bauer (4) is dropped
+    REQUIRE(t.n_column_additions() == 7);
 }
 
 

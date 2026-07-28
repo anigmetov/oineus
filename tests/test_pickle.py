@@ -72,6 +72,20 @@ def test_common_types():
     _assert_roundtrip(kicr_params)
 
 
+def test_reduction_timings_old_pickle_state():
+    timings = oin.ReductionTimings.__new__(oin.ReductionTimings)
+    timings.__setstate__((1.0, 2.0, 3.0, 4.0, 5.0, 6.0))
+
+    assert timings.prepare == 1.0
+    assert timings.reduce == 2.0
+    assert timings.bauer == 3.0
+    assert timings.restore_elz == 4.0
+    assert timings.copy_back == 5.0
+    assert timings.copy_pivots == 6.0
+    assert timings.elapsed_column_additions == 0.0
+    assert timings.n_column_additions() == 0
+
+
 def test_diagram_types():
     point = oin.DiagramPoint(0.1, 0.9)
     point.birth_index = 2
@@ -139,10 +153,20 @@ def test_decomposition_pickle_preserves_col_repr_and_timings():
     dcmp2.reduce(oin.ReductionParams(compute_v=True, use_clearing=False, n_threads=1))
     dcmp2.compute_full_u_rows(fil, dim=0)
     assert dcmp2.timings.reduction_total > 0
+    assert dcmp2.timings.n_column_additions() > 0
+    assert dcmp2.timings.elapsed_column_additions > 0
     assert dcmp2.u_timings.total > 0
 
     dcmp2_back = pickle.loads(pickle.dumps(dcmp2))
     assert dcmp2_back.timings.reduction_total == dcmp2.timings.reduction_total
+    assert (
+        dcmp2_back.timings.n_column_additions()
+        == dcmp2.timings.n_column_additions()
+    )
+    assert (
+        dcmp2_back.timings.elapsed_column_additions
+        == dcmp2.timings.elapsed_column_additions
+    )
     assert dcmp2_back.u_timings.total == dcmp2.u_timings.total
 
     params3 = oin.ReductionParams(compute_v=True, n_threads=4)

@@ -252,9 +252,11 @@ def test_transpose_single():
 def test_stats_pickle_and_counters():
     base = oin.ManipulationStatsBase()
     base.elapsed_total = 1.25
+    base.elapsed_column_additions = 0.75
     base.column_repr = oin.ColumnRepr.Heap
     base_back = pickle.loads(pickle.dumps(base))
     assert base_back.elapsed_total == 1.25
+    assert base_back.elapsed_column_additions == 0.75
     assert base_back.column_repr == oin.ColumnRepr.Heap
 
     dcmp = grid_decomposition(seed=7)
@@ -266,6 +268,7 @@ def test_stats_pickle_and_counters():
     assert stats.n_transpositions > 0
     assert stats.n_column_additions() == stats.n_column_additions_r + stats.n_column_additions_v
     assert stats.elapsed_transpose >= 0.0
+    assert vineyard_stats.elapsed_column_additions >= 0.0
     assert vineyard_stats.elapsed_total >= vineyard_stats.elapsed_accounted() - 1e-9
     assert vineyard_stats.elapsed_unaccounted() >= -1e-9
 
@@ -276,6 +279,10 @@ def test_stats_pickle_and_counters():
     assert s2.n_column_additions_r == stats.n_column_additions_r
     assert s2.n_column_additions_v == stats.n_column_additions_v
     assert s2.vineyards.n_transpositions == vineyard_stats.n_transpositions
+    assert (
+        s2.vineyards.elapsed_column_additions
+        == vineyard_stats.elapsed_column_additions
+    )
     assert s2.nnz_r_before == stats.nnz_r_before
     assert s2.nnz_v_after == stats.nnz_v_after
 
@@ -335,6 +342,62 @@ def test_stats_pickle_and_counters():
     assert stats.collect_nnz
     assert stats.n_transpositions == 0
     assert stats.n_column_additions() == 0
+
+
+def test_old_method_stats_pickle_states():
+    old_base_state = (
+        1.0,
+        2.0,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        0,
+        0,
+    )
+
+    base = oin.ManipulationStatsBase.__new__(
+        oin.ManipulationStatsBase
+    )
+    base.__setstate__(old_base_state)
+    assert base.elapsed_total == 1.0
+    assert base.elapsed_row_index_build == 2.0
+    assert base.elapsed_column_additions == 0.0
+    assert base.n_column_additions() == 9
+    assert base.nnz_v_after == 11
+
+    vineyards = oin.VineyardsStats.__new__(oin.VineyardsStats)
+    vineyards.__setstate__((old_base_state, 12.0, 13))
+    assert vineyards.elapsed_column_additions == 0.0
+    assert vineyards.elapsed_transpose == 12.0
+    assert vineyards.n_transpositions == 13
+
+    moves = oin.MoveSchedulesStats.__new__(oin.MoveSchedulesStats)
+    moves.__setstate__(
+        (old_base_state, 12.0, 13.0, 14.0, 15, 16, 17, 18)
+    )
+    assert moves.elapsed_column_additions == 0.0
+    assert moves.elapsed_schedule_build == 12.0
+    assert moves.final_footrule == 18
+
+    warm = oin.WarmStartsStats.__new__(oin.WarmStartsStats)
+    warm.__setstate__(
+        (old_base_state, 12.0, 13.0, 14.0, 15.0, 16)
+    )
+    assert warm.elapsed_column_additions == 0.0
+    assert warm.elapsed_permute == 12.0
+    assert warm.n_cleared == 16
+
+    sirup = oin.SiRUPStats.__new__(oin.SiRUPStats)
+    sirup.__setstate__((old_base_state, 12.0, 13.0, 14))
+    assert sirup.elapsed_column_additions == 0.0
+    assert sirup.elapsed_update == 12.0
+    assert sirup.n_removed == 14
 
 
 def test_stats_can_skip_nnz_collection():
