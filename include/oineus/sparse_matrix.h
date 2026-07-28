@@ -11,9 +11,6 @@
 #include <cassert>
 #include <algorithm>
 #include <atomic>
-#include <cstdlib>
-#include <cstdio>
-#include <cstring>
 #include <cstdint>
 #include <memory>
 #include <new>
@@ -24,7 +21,6 @@
 
 #include "common_defs.h"   // JeAllocator + guarded <jemalloc/jemalloc.h>
 #include "profile.h"
-#include "timer.h"
 
 namespace oineus {
 
@@ -387,15 +383,10 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
                 || col_end > std::numeric_limits<std::uint32_t>::max()) {
             return col_to_row_format_parallel(col_format, n_threads, col_start, col_end,
                     num_rows, /*prefer_row_scatter=*/false,
-                    /*allow_bucket=*/false, /*honor_env=*/false);
+                    /*allow_bucket=*/false);
         }
 
-        static const bool dbg_transpose = std::getenv("OINEUS_DBG_TRANSPOSE") != nullptr;
-        Timer dbg_timer;
-
         Matrix row_format(static_cast<size_t>(num_rows));
-
-        const double dbg_t_ctor = dbg_timer.elapsed_reset();
 
         if (col_start >= col_end) {
             return row_format;
@@ -444,8 +435,6 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
             }
             for (auto& t : ws) t.join();
         }
-        const double dbg_t_count = dbg_timer.elapsed_reset();
-
         // Slab layout inside the bin array: bucket-major, worker-minor, so one
         // sequential scan of a bucket's region visits workers in ascending order
         std::vector<std::vector<size_t>> slab_off(n_workers, std::vector<size_t>(n_buckets));
@@ -484,8 +473,6 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
             }
             for (auto& t : ws) t.join();
         }
-        const double dbg_t_bin = dbg_timer.elapsed_reset();
-
         // Pass 3: per-bucket scatter, buckets handed out dynamically. The
         // bucket's owner counts its rows, sizes them, and fills them by one
         // more sequential scan of the bucket's slabs; the row buffers are
@@ -521,22 +508,13 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
             for (auto& t : ws) t.join();
         }
 
-        if (dbg_transpose) {
-            std::fprintf(stderr,
-                    "[transpose] workers=%zu cols=%zu rows=%lld scatter=bucket "
-                    "ctor=%.3fs count=%.3fs bin=%.3fs scatter=%.3fs\n",
-                    n_workers, n_cols, static_cast<long long>(num_rows),
-                    dbg_t_ctor, dbg_t_count, dbg_t_bin, dbg_timer.elapsed_reset());
-        }
-
         return row_format;
     }
 
     static Matrix col_to_row_format_parallel(const Matrix& col_format, int
         n_threads, size_t col_start = 0,
         size_t col_end = std::numeric_limits<size_t>::max(), Int num_rows = -1,
-        bool prefer_row_scatter = false, bool allow_bucket = true,
-        bool honor_env = true)
+        bool prefer_row_scatter = false, bool allow_bucket = true)
     {
         if (col_format.empty()) {
             return {};
@@ -576,8 +554,7 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
         // nnz/row <= 4.7 -- the threshold of 16 sits in the geometric middle
         // of that gap. Below the size threshold the transpose is milliseconds
         // either way and the (side,dim)-routed scatters keep their measured
-        // preference. OINEUS_TRANSPOSE_MODE in {col,row,bucket} force-routes
-        // for characterization on new machines.
+        // preference.
         const bool fits_u32 =
                 static_cast<size_t>(num_rows) <= std::numeric_limits<std::uint32_t>::max()
                 && col_end <= std::numeric_limits<std::uint32_t>::max();
@@ -593,29 +570,11 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
                 nnz += col_format[i].size();
             use_bucket = nnz < dense_nnz;
         }
-        const char* forced_mode
-                = honor_env ? std::getenv("OINEUS_TRANSPOSE_MODE") : nullptr;
-        if (forced_mode) {
-            if (std::strcmp(forced_mode, "row") == 0) {
-                prefer_row_scatter = true;
-                use_bucket = false;
-            } else if (std::strcmp(forced_mode, "col") == 0) {
-                prefer_row_scatter = false;
-                use_bucket = false;
-            } else if (std::strcmp(forced_mode, "bucket") == 0) {
-                use_bucket = allow_bucket && fits_u32;
-            }
-        }
+
         if (use_bucket)
             return col_to_row_format_bucket(col_format, n_threads, col_start, col_end, num_rows);
 
-        // Diagnostic: OINEUS_DBG_TRANSPOSE=1 prints per-pass wall times to stderr
-        static const bool dbg_transpose = std::getenv("OINEUS_DBG_TRANSPOSE") != nullptr;
-        Timer dbg_timer;
-
         Matrix row_format(static_cast<size_t>(num_rows));
-
-        const double dbg_t_ctor = dbg_timer.elapsed_reset();
 
         if (col_start >= col_end) {
             return row_format;
@@ -661,8 +620,6 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
             t.join();
         }
 
-        const double dbg_t_count = dbg_timer.elapsed_reset();
-
         // Per-row exclusive prefix-sum across threads (so each worker knows where to
         // write within each row) and allocate each output row. Parallelized over
         // rows (independent); the previous serial loop here was an
@@ -688,8 +645,6 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
             }
             for (auto& t : prefix_workers) t.join();
         }
-
-        const double dbg_t_prefix = dbg_timer.elapsed_reset();
 
         workers.clear();
 
@@ -750,15 +705,6 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
 
         for (auto& t : workers) {
             t.join();
-        }
-
-        if (dbg_transpose) {
-            std::fprintf(stderr,
-                    "[transpose] workers=%zu cols=%zu rows=%lld scatter=%s "
-                    "ctor=%.3fs count=%.3fs prefix=%.3fs scatter=%.3fs\n",
-                    n_workers, n_cols, static_cast<long long>(num_rows),
-                    dense ? "row" : "col",
-                    dbg_t_ctor, dbg_t_count, dbg_t_prefix, dbg_timer.elapsed_reset());
         }
 
         return row_format;

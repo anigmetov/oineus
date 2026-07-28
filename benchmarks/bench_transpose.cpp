@@ -14,10 +14,10 @@
 //   bench_transpose vr   N_POINTS MODE [n_threads_csv] [reps]   # full VR, max_dim=2
 //   bench_transpose load FILE     MODE [n_threads_csv] [reps]   # dumped filtration
 //
-// MODE in {col, row}: force-routes col_to_row_format_parallel via
-// OINEUS_TRANSPOSE_MODE (the env is latched on first use, hence one process
-// per mode); the bucket variant is timed in the same process via a direct
-// call. Both homology and cohomology reductions are benchmarked.
+// MODE in {col, row, default}: selects the corresponding explicit
+// col_to_row_format_parallel arguments; the bucket variant is timed in the
+// same process via a direct call. Both homology and cohomology reductions are
+// benchmarked.
 //
 // load FILE format (little-endian): int64 n_dims, then per dim:
 // int64 n, int64 k(=dim+1), n*k int64 vertex ids, n float64 values.
@@ -46,11 +46,22 @@ static double median3(double a, double b, double c)
     return std::max(std::min(a, b), std::min(std::max(a, b), c));
 }
 
-// one timed call of the routed production transpose (mode picked by env)
-static double time_routed(const MatrixData& m, int threads, size_t cs, size_t ce, Int n_rows)
+// one timed call of the selected production transpose
+static double time_routed(const MatrixData& m, int threads, size_t cs, size_t ce,
+        Int n_rows, const char* mode)
 {
     Timer t;
-    auto r = ST::col_to_row_format_parallel(m, threads, cs, ce, n_rows);
+    MatrixData r;
+    if (std::strcmp(mode, "col") == 0)
+        r = ST::col_to_row_format_parallel(
+                m, threads, cs, ce, n_rows, /*prefer_row_scatter=*/false,
+                /*allow_bucket=*/false);
+    else if (std::strcmp(mode, "row") == 0)
+        r = ST::col_to_row_format_parallel(
+                m, threads, cs, ce, n_rows, /*prefer_row_scatter=*/true,
+                /*allow_bucket=*/false);
+    else
+        r = ST::col_to_row_format_parallel(m, threads, cs, ce, n_rows);
     double el = t.elapsed();
     (void)r;
     return el;
@@ -90,7 +101,11 @@ static void bench_matrix(const char* matrix_name, const char* side, const char* 
                 static_cast<long>(n_rows), nnz, double(nnz) / double(n_rows));
         for (int threads : thread_counts) {
             const double t_routed = median_of(
-                    [&] { return time_routed(m, threads, range.first, range.second, n_rows); }, reps);
+                    [&] {
+                        return time_routed(
+                                m, threads, range.first, range.second, n_rows, mode);
+                    },
+                    reps);
             std::printf("%s,%s,%s,%d,%d,%.6f\n", matrix_name, side, mode, dim, threads, t_routed);
             const double t_bucket = median_of(
                     [&] { return time_bucket(m, threads, range.first, range.second, n_rows); }, reps);
@@ -208,11 +223,6 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "MODE must be col, row or default (bucket is timed alongside)\n");
         return 1;
     }
-    // latch the forced scatter mode before the first transpose call
-    // ("default" leaves the production routing in charge)
-    if (mode != "default")
-        setenv("OINEUS_TRANSPOSE_MODE", mode.c_str(), 1);
-
     std::vector<int> thread_counts{1, 2, 4, 8, 16};
     if (argc > 4) {
         thread_counts.clear();

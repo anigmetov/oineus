@@ -94,8 +94,7 @@ void check_against_reference(const Matrix<Int>& cols, size_t col_start = 0,
         for (bool prefer_row_scatter : {false, true}) {
             const Matrix<Int> got = MatrixTraits::col_to_row_format_parallel(
                     cols, threads, col_start, col_end, num_rows,
-                    prefer_row_scatter, /*allow_bucket=*/false,
-                    /*honor_env=*/false);
+                    prefer_row_scatter, /*allow_bucket=*/false);
             REQUIRE(got == expected);
         }
         const Matrix<Int> got_bucket = MatrixTraits::col_to_row_format_bucket(

@@ -2757,12 +2757,12 @@ namespace oineus {
                 return ST::col_to_row_format_parallel(
                         matrix, n_threads, 0, matrix.size(), rows,
                         /*prefer_row_scatter=*/false,
-                        /*allow_bucket=*/false, /*honor_env=*/false);
+                        /*allow_bucket=*/false);
             case MatrixTransposeStrategy::ParallelRow:
                 return ST::col_to_row_format_parallel(
                         matrix, n_threads, 0, matrix.size(), rows,
                         /*prefer_row_scatter=*/true,
-                        /*allow_bucket=*/false, /*honor_env=*/false);
+                        /*allow_bucket=*/false);
             case MatrixTransposeStrategy::Bucket:
                 return ST::col_to_row_format_bucket(
                         matrix, n_threads, 0, matrix.size(), rows);
