@@ -20,11 +20,14 @@ pytest.importorskip("dionysus")
 if HAS_TORCH:
     import oineus.diff as od
     from oineus.diff.cochains import (
+        _ComplexData,
         _bar_and_cocycle,
         _beta_from_cocycle,
         _birth_cochain_coeffs,
         _complex_data,
         _death_cochain_coeffs,
+        _lifted_cocycle,
+        _monotone_envelope,
         _prefix_count,
         _select_bar,
         _signed_coboundary,
@@ -39,6 +42,69 @@ def noisy_circle(n=10, seed=0, noise=0.05):
     phi = np.sort(rng.uniform(0, 2 * np.pi, n))
     pts = np.column_stack([np.cos(phi), np.sin(phi)]) + noise * rng.standard_normal((n, 2))
     return torch.tensor(pts, dtype=torch.float64, requires_grad=True)
+
+
+def make_complex_data(simplices, values):
+    simplices = {q: np.asarray(rows, dtype=np.int64) for q, rows in simplices.items()}
+    values = {q: np.asarray(v, dtype=np.float64) for q, v in values.items()}
+    dim_first = {}
+    offset = 0
+    for q in sorted(simplices):
+        dim_first[q] = offset
+        offset += len(simplices[q])
+    index_of = {q: {tuple(row): i for i, row in enumerate(rows)}
+                for q, rows in simplices.items()}
+    return _ComplexData(simplices, values, dim_first, index_of)
+
+
+def test_monotone_envelope_is_noop_for_monotone_input():
+    cdata = make_complex_data(
+        {0: [[0], [1], [2]],
+         1: [[0, 1], [0, 2], [1, 2]],
+         2: [[0, 1, 2]]},
+        {0: [0.0, 0.0, 0.0], 1: [1.0, 2.0, 3.0], 2: [4.0]})
+
+    repaired = _monotone_envelope(cdata, 2)
+
+    for q in range(3):
+        np.testing.assert_array_equal(repaired[q], cdata.values[q])
+        assert repaired[q] is not cdata.values[q]
+
+
+def test_monotone_envelope_lifts_transitively():
+    cdata = make_complex_data(
+        {0: [[1], [2], [0]],
+         1: [[0, 1], [0, 2], [1, 2]],
+         2: [[0, 1, 2]]},
+        {0: [0.0, 0.0, 3.0], 1: [1.0, 1.0, 1.0], 2: [2.0]})
+
+    repaired = _monotone_envelope(cdata, 2)
+
+    np.testing.assert_array_equal(repaired[1], [3.0, 3.0, 1.0])
+    np.testing.assert_array_equal(repaired[2], [3.0])
+
+
+@pytest.mark.parametrize(
+    ("simplices", "values", "crossing_dim"),
+    [
+        ({0: [[1], [2], [0]],
+          1: [[0, 1], [0, 2], [1, 2]],
+          2: [[0, 1, 2]]},
+         {0: [0.0, 0.0, 1.0], 1: [0.9, 1.1, 1.1], 2: [1.2]},
+         1),
+        ({0: [[0], [1], [2]],
+          1: [[0, 1], [0, 2], [1, 2]],
+          2: [[0, 1, 2]]},
+         {0: [0.0, 0.0, 0.0], 1: [1.0, 1.0, 1.0], 2: [0.9]},
+         2),
+    ],
+)
+def test_lifted_cocycle_rejects_snapshot_membership_changes(
+        simplices, values, crossing_dim):
+    cdata = make_complex_data(simplices, values)
+
+    with pytest.raises(RuntimeError, match=fr"moved a dim-{crossing_dim} simplex"):
+        _lifted_cocycle(cdata, dim=1, b=0.0, d=2.0, t_valid=0.95)
 
 
 def test_eps_to_zero_recovers_singletons_cech():

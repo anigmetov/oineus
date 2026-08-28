@@ -197,6 +197,30 @@ def _make_cochain(cdata, degree, coeffs, t_K, t_L, tol=1e-10):
 # cocycle representatives
 # ---------------------------------------------------------------------------
 
+def _monotone_envelope(cdata, top_dim):
+    """Per-dim values lifted to v'(s) = max(v(s), max over facets v'(facet)).
+
+    Differentiably recomputed critical values can violate the face <= coface
+    invariant by a small margin on near-degenerate simplices (ill-conditioned
+    circumradii). Oineus' own dim-by-dim reduction tolerates that, but
+    dionysus requires a genuinely monotone filtration: a coface sorting
+    before one of its faces segfaults the process. A no-op (v' == v) for
+    monotone input.
+    """
+    repaired = {}
+    for q in range(min(top_dim, max(cdata.simplices)) + 1):
+        v = cdata.values[q].astype(np.float64, copy=True)
+        if q > 0:
+            prev = repaired[q - 1]
+            pidx = cdata.index_of[q - 1]
+            for i, row in enumerate(map(tuple, cdata.simplices[q])):
+                fmax = max(prev[pidx[row[:j] + row[j + 1:]]] for j in range(q + 1))
+                if fmax > v[i]:
+                    v[i] = fmax
+        repaired[q] = v
+    return repaired
+
+
 def _lifted_cocycle(cdata, dim, b, d, t_valid, prime=47):
     """Integer cocycle representative of the bar [b, d) in degree dim,
     valid on the snapshot X_{t_valid} (t_valid < d).
@@ -206,6 +230,14 @@ def _lifted_cocycle(cdata, dim, b, d, t_valid, prime=47):
     the end, and truncation keeps our bar alive), matches the bar by birth
     value, lifts coefficients to (-p/2, p/2], and repairs the lift if it
     fails the exact integer cocycle test.
+
+    The dionysus filtration is built from monotone-repaired values (see
+    _monotone_envelope); truncation uses the repaired values so the snapshot
+    is closed under faces. If the repair moves any dim/dim+1 simplex across
+    t_valid, the repaired snapshot no longer matches the original-value
+    prefixes used by the exact cocycle test below (and by the callers'
+    coefficient snapshots), so we raise RuntimeError up front instead of
+    passing inconsistent data to dionysus.
     """
     try:
         import dionysus
@@ -213,10 +245,19 @@ def _lifted_cocycle(cdata, dim, b, d, t_valid, prime=47):
         raise ImportError("cochains: degree >= 1 cocycle representatives need the dionysus "
                           "package (dev dependency); pip install dionysus") from e
 
+    lifted_vals = _monotone_envelope(cdata, dim + 1)
+    for q in (dim, dim + 1):
+        if q in lifted_vals and np.any((cdata.values[q] <= t_valid)
+                                       & (lifted_vals[q] > t_valid)):
+            raise RuntimeError(
+                f"cochains: monotone repair moved a dim-{q} simplex across the "
+                f"snapshot threshold t={t_valid:.6g}; the cocycle is not "
+                f"verifiable on this configuration")
     f = dionysus.Filtration()
     for q in range(min(dim + 1, max(cdata.simplices)) + 1):
-        n_q = _prefix_count(cdata, q, t_valid)
-        for row, val in zip(cdata.simplices[q][:n_q], cdata.values[q][:n_q]):
+        vq = lifted_vals[q]
+        keep = vq <= t_valid
+        for row, val in zip(cdata.simplices[q][keep], vq[keep]):
             f.append(dionysus.Simplex([int(v) for v in row], float(val)))
     f.sort()
     pers = dionysus.cohomology_persistence(f, prime, True)
