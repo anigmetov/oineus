@@ -1785,6 +1785,13 @@ namespace oineus {
         // Throw std::runtime_error if a manipulation cannot be applied
         // (not reduced, no retained D, or no V).
         void check_manip_preconditions_(const char* who) const;
+        void check_move_preconditions_(const char* who, MoveKernel kernel) const
+        {
+            check_manip_preconditions_(who);
+            if (kernel == MoveKernel::PaperCorrected && d_data.size() != n_rows)
+                throw std::runtime_error(std::string(who)
+                        + ": PaperCorrected requires a square boundary matrix");
+        }
 
         // Reduce red[col] against `pivots` (pivots[low] = owning column index,
         // -1 if none), mirroring each column-add into mir; when a fresh pivot
@@ -1813,17 +1820,17 @@ namespace oineus {
         template<class RTraits>
         void move_impl_(size_t i, size_t j, MoveSchedulesStats& stats,
                         int n_threads,
-                        MatrixTransposeStrategy transpose_strategy,
+                        const ReductionParams::MoveSchedules& moves,
                         detail::ManipulationScratch<RTraits>& scratch);
         template<class RTraits>
         void move_right_impl_(size_t i, size_t j, MoveSchedulesStats& stats,
                               int n_threads,
-                              MatrixTransposeStrategy transpose_strategy,
+                              const ReductionParams::MoveSchedules& moves,
                               detail::ManipulationScratch<RTraits>& scratch);
         template<class RTraits>
         void move_left_impl_(size_t i, size_t j, MoveSchedulesStats& stats,
                              int n_threads,
-                             MatrixTransposeStrategy transpose_strategy,
+                             const ReductionParams::MoveSchedules& moves,
                              detail::ManipulationScratch<RTraits>& scratch);
 
         // Implementation shared by the public pure-permutation update and the
@@ -3382,9 +3389,10 @@ namespace oineus {
                                            const ReductionParams& params)
     {
         Timer total_timer;
-        check_manip_preconditions_("move_right");
+        check_move_preconditions_("move_right", params.move_schedules.kernel);
         const ColumnRepr column_repr
                 = params.move_schedules.col_repr.value_or(col_repr_);
+        stats.move_schedules.kernel = params.move_schedules.kernel;
         stats.move_schedules.column_repr = column_repr;
         stats.move_schedules.transpose_strategy
                 = params.move_schedules.transpose_strategy;
@@ -3398,7 +3406,7 @@ namespace oineus {
                 detail::ManipulationScratch<RTraits> scratch(n_rows);
                 move_right_impl_<RTraits>(
                         i, j, stats.move_schedules, params.n_threads,
-                        params.move_schedules.transpose_strategy, scratch);
+                        params.move_schedules, scratch);
             });
         }
         if (stats.collect_nnz) {
@@ -3412,7 +3420,7 @@ namespace oineus {
     template<class Int> template<class RTraits>
     void VRUDecomposition<Int>::move_right_impl_(
             size_t i, size_t j, MoveSchedulesStats& stats, int n_threads,
-            MatrixTransposeStrategy transpose_strategy,
+            const ReductionParams::MoveSchedules& moves,
             detail::ManipulationScratch<RTraits>& scratch)
     {
         check_manip_preconditions_("move_right");
@@ -3434,6 +3442,7 @@ namespace oineus {
             throw std::runtime_error("move_right: indices must belong to the "
                                      "same dimension block");
 
+        const auto transpose_strategy = moves.transpose_strategy;
         if (false) {
             // Retained intentionally for the move-vs-vineyard ablation: this
             // realizes one move as fully maintained adjacent transpositions.
@@ -3467,6 +3476,15 @@ namespace oineus {
         }
         Timer timer;
         long long n_add_r = 0, n_add_v = 0, n_queries = 0, n_scanned = 0;
+
+        if (moves.kernel == MoveKernel::PaperCorrected) {
+            // A raw matrix has no grading metadata to rule out crossing a
+            // coface. Test direct incidence before touching the factors.
+            const auto& cofaces = ri_d_[i];
+            auto k = std::upper_bound(cofaces.begin(), cofaces.end(), Int(i));
+            if (k != cofaces.end() && *k <= Int(j))
+                throw std::runtime_error("move_right: cannot cross a coface");
+        }
 
         // Algorithm 1: I is the row-i support of V restricted to [i, j].
         std::vector<size_t> columns_i;
@@ -3530,8 +3548,8 @@ namespace oineus {
                 const Int current_low
                         = current_zero ? Int(-1) : r_data[c].back();
                 const bool replace_donor
-                        = current_zero
-                          or (donor_low >= 0 and current_low < donor_low);
+                        = current_low < donor_low
+                          or (moves.kernel == MoveKernel::Legacy && current_zero);
                 ++n_queries;
                 if (replace_donor) {
                     col_swap_external_indexed_(r_data, ri_r_, c, donor_r);
@@ -3633,9 +3651,10 @@ namespace oineus {
                                           const ReductionParams& params)
     {
         Timer total_timer;
-        check_manip_preconditions_("move_left");
+        check_move_preconditions_("move_left", params.move_schedules.kernel);
         const ColumnRepr column_repr
                 = params.move_schedules.col_repr.value_or(col_repr_);
+        stats.move_schedules.kernel = params.move_schedules.kernel;
         stats.move_schedules.column_repr = column_repr;
         stats.move_schedules.transpose_strategy
                 = params.move_schedules.transpose_strategy;
@@ -3649,7 +3668,7 @@ namespace oineus {
                 detail::ManipulationScratch<RTraits> scratch(n_rows);
                 move_left_impl_<RTraits>(
                         i, j, stats.move_schedules, params.n_threads,
-                        params.move_schedules.transpose_strategy, scratch);
+                        params.move_schedules, scratch);
             });
         }
         if (stats.collect_nnz) {
@@ -3663,7 +3682,7 @@ namespace oineus {
     template<class Int> template<class RTraits>
     void VRUDecomposition<Int>::move_left_impl_(
             size_t i, size_t j, MoveSchedulesStats& stats, int n_threads,
-            MatrixTransposeStrategy transpose_strategy,
+            const ReductionParams::MoveSchedules& moves,
             detail::ManipulationScratch<RTraits>& scratch)
     {
         check_manip_preconditions_("move_left");
@@ -3685,6 +3704,7 @@ namespace oineus {
             throw std::runtime_error("move_left: indices must belong to the "
                                      "same dimension block");
 
+        const auto transpose_strategy = moves.transpose_strategy;
         if (false) {
             // Retained intentionally for the move-vs-vineyard ablation: this
             // realizes one move as fully maintained adjacent transpositions.
@@ -3719,20 +3739,43 @@ namespace oineus {
         Timer timer;
         long long n_add_r = 0, n_add_v = 0, n_queries = 0, n_scanned = 0;
 
-        // Snapshot the columns whose lows can change: the moved column block,
-        // columns meeting its row interval, and the next block restored below.
+        const bool paper = moves.kernel == MoveKernel::PaperCorrected;
+        // Old indices until the conjugation. The first repair changes only
+        // moved/crossed columns; the second repairs collisions caused by the
+        // row move. Include both sets when refreshing pivot ownership.
         std::vector<size_t> candidates;
         for (size_t c = j; c <= i; ++c) candidates.push_back(c);
-        for (size_t r = j; r <= i; ++r)
-            for (Int c: ri_r_[r]) candidates.push_back(static_cast<size_t>(c));
-        if (_dim_first.size() == 1) {
-            for (size_t c = 0; c < r_data.size(); ++c) candidates.push_back(c);
+        std::vector<size_t> columns_j;
+        if (paper) {
+            const auto& faces = d_data[i];
+            auto k = std::lower_bound(faces.begin(), faces.end(), Int(j));
+            if (k != faces.end() && *k < Int(i))
+                throw std::runtime_error("move_left: cannot cross a face");
+
+            // All other old lows simply relabel. Only the old low-i owner
+            // can start a row-induced collision. Its new column contains row
+            // j, unlike the old owners of [j,i), so the moving collision
+            // cannot descend below j. See docs/direct_moves.md.
+            for (size_t r = j; r <= i; ++r) {
+                ++n_queries;
+                const Int owner = _pivots[r];
+                if (owner < 0) continue;
+                const size_t c = static_cast<size_t>(owner);
+                candidates.push_back(c);
+                columns_j.push_back(c == i ? j : (j <= c && c < i ? c + 1 : c));
+            }
         }
-        else if (move_dim + 1 < _dim_first.size()) {
-            const size_t next_lo
-                    = static_cast<size_t>(_dim_first[move_dim + 1]);
-            const size_t next_hi = static_cast<size_t>(_dim_last[move_dim + 1]);
-            for (size_t c = next_lo; c <= next_hi; ++c) candidates.push_back(c);
+        else {
+            for (size_t r = j; r <= i; ++r)
+                for (Int c: ri_r_[r]) candidates.push_back(static_cast<size_t>(c));
+            if (_dim_first.size() == 1) {
+                for (size_t c = 0; c < r_data.size(); ++c) candidates.push_back(c);
+            }
+            else if (move_dim + 1 < _dim_first.size()) {
+                const size_t lo = static_cast<size_t>(_dim_first[move_dim + 1]);
+                const size_t hi = static_cast<size_t>(_dim_last[move_dim + 1]);
+                for (size_t c = lo; c <= hi; ++c) candidates.push_back(c);
+            }
         }
         std::sort(candidates.begin(), candidates.end());
         candidates.erase(std::unique(candidates.begin(), candidates.end()),
@@ -3742,7 +3785,7 @@ namespace oineus {
             if (not r_data[candidates[k]].empty())
                 old_lows[k] = r_data[candidates[k]].back();
 
-        // Algorithm 2 first clears every subdiagonal entry V[k, i] that
+        // Algorithm 2 first clears every off-diagonal entry V[k, i] that
         // would fall below the diagonal after moving column i to j.
         std::vector<size_t> columns_i;
         std::unordered_set<Int> active_v_rows;
@@ -3861,22 +3904,20 @@ namespace oineus {
                         columns_i.end());
         restore_left(columns_i);
 
-        // The row move can start a cascade in the next matrix-space dimension
-        // block. The reference algorithm restores that block wholesale. A raw
-        // matrix decomposition has one synthetic block, so conservatively scan
-        // the whole matrix in that case.
-        std::vector<size_t> columns_j;
-        if (_dim_first.size() == 1) {
+        // Only the legacy kernel scans the whole following dimension (or
+        // the whole raw matrix). Both run the same duplicate-low restorer.
+        if (not paper && _dim_first.size() == 1) {
             columns_j.resize(r_data.size());
             std::iota(columns_j.begin(), columns_j.end(), size_t(0));
         }
-        else if (move_dim + 1 < _dim_first.size()) {
+        else if (not paper && move_dim + 1 < _dim_first.size()) {
             const size_t next_lo
                     = static_cast<size_t>(_dim_first[move_dim + 1]);
             const size_t next_hi = static_cast<size_t>(_dim_last[move_dim + 1]);
             columns_j.resize(next_hi - next_lo + 1);
             std::iota(columns_j.begin(), columns_j.end(), next_lo);
         }
+        stats.n_left_restore_j_columns += static_cast<long long>(columns_j.size());
         restore_left(columns_j);
         n_scanned += static_cast<long long>(columns_j.size());
 
@@ -3915,9 +3956,10 @@ namespace oineus {
                                      const ReductionParams& params)
     {
         Timer total_timer;
-        check_manip_preconditions_("move");
+        check_move_preconditions_("move", params.move_schedules.kernel);
         const ColumnRepr column_repr
                 = params.move_schedules.col_repr.value_or(col_repr_);
+        stats.move_schedules.kernel = params.move_schedules.kernel;
         stats.move_schedules.column_repr = column_repr;
         stats.move_schedules.transpose_strategy
                 = params.move_schedules.transpose_strategy;
@@ -3931,7 +3973,7 @@ namespace oineus {
                 detail::ManipulationScratch<RTraits> scratch(n_rows);
                 move_impl_<RTraits>(
                         i, j, stats.move_schedules, params.n_threads,
-                        params.move_schedules.transpose_strategy, scratch);
+                        params.move_schedules, scratch);
             });
         }
         if (stats.collect_nnz) {
@@ -3945,15 +3987,14 @@ namespace oineus {
     template<class Int> template<class RTraits>
     void VRUDecomposition<Int>::move_impl_(
             size_t i, size_t j, MoveSchedulesStats& stats, int n_threads,
-            MatrixTransposeStrategy transpose_strategy,
+            const ReductionParams::MoveSchedules& moves,
             detail::ManipulationScratch<RTraits>& scratch)
     {
         if (i < j)
             move_right_impl_<RTraits>(i, j, stats, n_threads,
-                                      transpose_strategy, scratch);
+                                      moves, scratch);
         else if (i > j)
-            move_left_impl_<RTraits>(i, j, stats, n_threads, transpose_strategy,
-                                     scratch);
+            move_left_impl_<RTraits>(i, j, stats, n_threads, moves, scratch);
     }
 
     template<class Int> size_t VRUDecomposition<Int>::apply_move_schedule(
@@ -3961,7 +4002,7 @@ namespace oineus {
             DecompositionManipStats& stats, const ReductionParams& params)
     {
         Timer total_timer;
-        check_manip_preconditions_("apply_move_schedule");
+        check_move_preconditions_("apply_move_schedule", params.move_schedules.kernel);
         const size_t n = r_data.size();
         validate_permutation_(new_to_old, n, "apply_move_schedule");
         for (size_t d = 0; d < _dim_first.size(); ++d) {
@@ -3975,6 +4016,7 @@ namespace oineus {
 
         const ColumnRepr column_repr
                 = params.move_schedules.col_repr.value_or(col_repr_);
+        stats.move_schedules.kernel = params.move_schedules.kernel;
         stats.move_schedules.column_repr = column_repr;
         stats.move_schedules.transpose_strategy
                 = params.move_schedules.transpose_strategy;
@@ -4091,7 +4133,7 @@ namespace oineus {
                     move_impl_<RTraits>(
                             source, target, stats.move_schedules,
                             params.n_threads,
-                            params.move_schedules.transpose_strategy, scratch);
+                            params.move_schedules, scratch);
                     ++n_moves_done;
                     Timer bookkeeping_timer;
                     apply_position_move(source, target);
@@ -4219,7 +4261,7 @@ namespace oineus {
                     move_impl_<RTraits>(
                             best_source, best_target, stats.move_schedules,
                             params.n_threads,
-                            params.move_schedules.transpose_strategy, scratch);
+                            params.move_schedules, scratch);
                     ++n_moves_done;
 
                     Timer bookkeeping_timer;

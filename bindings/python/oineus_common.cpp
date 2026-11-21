@@ -64,6 +64,8 @@ void init_oineus_common(nb::module_& m)
     using RPWarmStartsTuple
             = std::tuple<bool, bool, std::optional<oin::ColumnRepr>>;
     using RPMoveSchedulesTuple
+            = std::tuple<int, std::optional<oin::ColumnRepr>, int, int>;
+    using OldRPMoveSchedulesTuple
             = std::tuple<int, std::optional<oin::ColumnRepr>, int>;
     using RPTransposeTuple
             = std::tuple<std::optional<oin::ColumnRepr>, int>;
@@ -120,6 +122,11 @@ void init_oineus_common(nb::module_& m)
                    "parallel row-scatter transpose")
             .value("Bucket", oin::MatrixTransposeStrategy::Bucket,
                    "parallel bucketed transpose");
+
+    nb::enum_<oin::MoveKernel>(m, "MoveKernel", "Direct matrix update for a single move")
+            .value("Legacy", oin::MoveKernel::Legacy, "existing Oineus direct move")
+            .value("PaperCorrected", oin::MoveKernel::PaperCorrected,
+                   "strict right donor and corrected local left restoration");
 
     nb::enum_<oin::MoveScheduleStrategy>(
             m, "MoveScheduleStrategy",
@@ -307,8 +314,10 @@ void init_oineus_common(nb::module_& m)
             .def("__init__",
                     [](RPMoveSchedules* p, oin::MoveScheduleStrategy strategy,
                        std::optional<oin::ColumnRepr> col_repr,
-                       oin::MatrixTransposeStrategy transpose_strategy) {
+                       oin::MatrixTransposeStrategy transpose_strategy,
+                       oin::MoveKernel kernel) {
                         new (p) RPMoveSchedules();
+                        p->kernel = kernel;
                         p->strategy = strategy;
                         p->col_repr = col_repr;
                         p->transpose_strategy = transpose_strategy;
@@ -317,7 +326,9 @@ void init_oineus_common(nb::module_& m)
                             = def_rp.move_schedules.strategy,
                     nb::arg("col_repr").none() = nb::none(),
                     nb::arg("transpose_strategy")
-                            = def_rp.move_schedules.transpose_strategy)
+                            = def_rp.move_schedules.transpose_strategy,
+                    nb::arg("kernel") = def_rp.move_schedules.kernel)
+            .def_rw("kernel", &RPMoveSchedules::kernel)
             .def_rw("strategy", &RPMoveSchedules::strategy)
             .def_rw("col_repr", &RPMoveSchedules::col_repr)
             .def_rw("transpose_strategy",
@@ -333,11 +344,24 @@ void init_oineus_common(nb::module_& m)
                     [](const RPMoveSchedules& p) -> RPMoveSchedulesTuple {
                         return std::make_tuple(
                                 static_cast<int>(p.strategy), p.col_repr,
-                                static_cast<int>(p.transpose_strategy));
+                                static_cast<int>(p.transpose_strategy),
+                                static_cast<int>(p.kernel));
                     })
             .def("__setstate__",
                     [](RPMoveSchedules& p,
                        const RPMoveSchedulesTuple& t) {
+                        new (&p) RPMoveSchedules();
+                        p.strategy = static_cast<oin::MoveScheduleStrategy>(
+                                std::get<0>(t));
+                        p.col_repr = std::get<1>(t);
+                        p.transpose_strategy
+                                = static_cast<oin::MatrixTransposeStrategy>(
+                                        std::get<2>(t));
+                        p.kernel = static_cast<oin::MoveKernel>(std::get<3>(t));
+                    })
+            .def("__setstate__",
+                    [](RPMoveSchedules& p,
+                       const OldRPMoveSchedulesTuple& t) {
                         new (&p) RPMoveSchedules();
                         p.strategy = static_cast<oin::MoveScheduleStrategy>(
                                 std::get<0>(t));

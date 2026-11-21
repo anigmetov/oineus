@@ -564,7 +564,7 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
                     nb::arg("params") = oin::ReductionParams(),
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "Move schedule: realize a target order as a sequence of moves; returns the move count. "
-                    "params.move_schedules selects the cost heuristic, working-column "
+                    "params.move_schedules selects the direct kernel, cost heuristic, working-column "
                     "representation, and row-index transpose strategy.")
             .def("update_with_permutation",
                     [](Decomposition& self,

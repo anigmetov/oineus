@@ -42,7 +42,7 @@ from ._oineus import (
     VineyardsParams,
     WarmStartsParams,
 )
-from ._oineus import ColumnRepr, MatrixTransposeStrategy, MoveScheduleStrategy
+from ._oineus import ColumnRepr, MatrixTransposeStrategy, MoveKernel, MoveScheduleStrategy
 # KerImCokReduced(+Prod), IndicesValues(+Prod) and the concrete per-cell-type TopologyOptimizer
 # classes (Prod / Cube_ND) are Real-templated (and several are per-cell-type too); they are
 # re-exposed below as cross-backend markers so isinstance works on float32 / packed / slim results
@@ -2362,6 +2362,7 @@ _PUBLIC_API_NAMES = [
     "KerImCokReducedProd",
     "ColumnRepr",
     "MatrixTransposeStrategy",
+    "MoveKernel",
     "MoveScheduleStrategy",
     "IndicesValues",
     "IndicesValuesProd",

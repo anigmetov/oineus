@@ -86,6 +86,7 @@ else()
             cube
             cube-dgm
             dcmp-manips
+            direct-moves
             dcmp-restore-elz
             dgm-dist
             diff-backend

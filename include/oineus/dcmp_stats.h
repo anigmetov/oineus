@@ -94,6 +94,10 @@ struct MoveSchedulesStats : ManipulationStatsBase {
     // Subphase of elapsed_move; do not add it again in elapsed_accounted()
     double elapsed_permute{0.0};
 
+    // Kernel of the last public move call. Use fresh stats for comparisons.
+    MoveKernel kernel{MoveKernel::Legacy};
+    // Sum of candidate-set sizes in the second (row-induced) left repair.
+    long long n_left_restore_j_columns{0};
     long long n_moves{0};
     long long n_candidate_scores{0};
     std::size_t initial_footrule{0};
@@ -114,6 +118,8 @@ inline std::ostream& operator<<(std::ostream& out,
                                const MoveSchedulesStats& s)
 {
     out << "MoveSchedulesStats(n_moves = " << s.n_moves;
+    out << ", kernel = " << s.kernel;
+    out << ", n_left_restore_j_columns = " << s.n_left_restore_j_columns;
     out << ", n_candidate_scores = " << s.n_candidate_scores;
     out << ", n_col_ops = " << s.n_column_additions();
     out << ", elapsed_total = " << s.elapsed_total << "s";

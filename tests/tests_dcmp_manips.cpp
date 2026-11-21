@@ -365,6 +365,37 @@ TEST_CASE("move within dimension block")
     }
 }
 
+TEST_CASE("PaperCorrected direct moves maintain the row and pivot indices")
+{
+    oineus::ReductionParams p;
+    p.move_schedules.kernel = oineus::MoveKernel::PaperCorrected;
+    oineus::DecompositionManipStats s;
+
+    SECTION("strict empty donor tie")
+    {
+        Decomp dc = reduce_from_scratch(MatrixData(3));
+        dc.v_data = {{0}, {0, 1}, {0, 2}};
+        dc.move_right(0, 2, s, p);
+        REQUIRE(dc.v_data == identity_matrix(3));
+        REQUIRE(ri_consistent(dc));
+        REQUIRE(pivots_consistent(dc));
+    }
+    SECTION("two left collisions in the bounded row repair")
+    {
+        MatrixData d{{}, {}, {}, {}, {2, 3}, {1, 2}, {0, 1}};
+        Decomp dc = reduce_from_scratch(d);
+        dc.move_left(3, 0, s, p);
+        MatrixData expected{{}, {}, {}, {}, {0, 3}, {0, 2}, {0, 1}};
+        REQUIRE(dc.r_data == expected);
+        REQUIRE(s.move_schedules.n_left_restore_j_columns == 3);
+        REQUIRE(ri_consistent(dc));
+        REQUIRE(pivots_consistent(dc));
+    }
+    REQUIRE(s.move_schedules.n_column_additions_r == 2);
+    REQUIRE(s.move_schedules.n_column_additions_v == 2);
+    REQUIRE(s.vineyards.n_transpositions == 0);
+}
+
 // ---------------------------------------------------------------------------
 // move : stress test, many random within-dimension moves both directions
 // (the donor / conjugate-once implementation, validated per move)

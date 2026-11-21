@@ -145,6 +145,9 @@ void init_oineus_dcmp_stats(nb::module_& m)
 
     using MovesState = std::tuple<
             BaseState, double, double, double, long long, long long, size_t,
+            size_t, int, long long>;
+    using PreviousMovesState = std::tuple<
+            BaseState, double, double, double, long long, long long, size_t,
             size_t>;
     using OldMovesState = std::tuple<
             OldBaseState, double, double, double, long long, long long,
@@ -155,6 +158,8 @@ void init_oineus_dcmp_stats(nb::module_& m)
                     &Moves::elapsed_schedule_build)
             .def_rw("elapsed_move", &Moves::elapsed_move)
             .def_rw("elapsed_permute", &Moves::elapsed_permute)
+            .def_rw("kernel", &Moves::kernel)
+            .def_rw("n_left_restore_j_columns", &Moves::n_left_restore_j_columns)
             .def_rw("n_moves", &Moves::n_moves)
             .def_rw("n_candidate_scores", &Moves::n_candidate_scores)
             .def_rw("initial_footrule", &Moves::initial_footrule)
@@ -172,10 +177,25 @@ void init_oineus_dcmp_stats(nb::module_& m)
                                 base_state(s), s.elapsed_schedule_build,
                                 s.elapsed_move, s.elapsed_permute, s.n_moves,
                                 s.n_candidate_scores, s.initial_footrule,
-                                s.final_footrule);
+                                s.final_footrule, static_cast<int>(s.kernel),
+                                s.n_left_restore_j_columns);
                     })
             .def("__setstate__",
                     [set_base_state](Moves& s, const MovesState& t) {
+                        new (&s) Moves();
+                        set_base_state(s, std::get<0>(t));
+                        s.elapsed_schedule_build = std::get<1>(t);
+                        s.elapsed_move = std::get<2>(t);
+                        s.elapsed_permute = std::get<3>(t);
+                        s.n_moves = std::get<4>(t);
+                        s.n_candidate_scores = std::get<5>(t);
+                        s.initial_footrule = std::get<6>(t);
+                        s.final_footrule = std::get<7>(t);
+                        s.kernel = static_cast<oin::MoveKernel>(std::get<8>(t));
+                        s.n_left_restore_j_columns = std::get<9>(t);
+                    })
+            .def("__setstate__",
+                    [set_base_state](Moves& s, const PreviousMovesState& t) {
                         new (&s) Moves();
                         set_base_state(s, std::get<0>(t));
                         s.elapsed_schedule_build = std::get<1>(t);

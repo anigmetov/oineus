@@ -40,6 +40,8 @@ syllable:
 ## Documentation
 
 Full documentation is hosted at https://oineus.readthedocs.io.
+For this branch’s experimental move kernels and their paper correspondence,
+see [Direct persistence moves](docs/direct_moves.md).
 
 ## Installation
 

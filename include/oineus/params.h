@@ -89,6 +89,18 @@ namespace oineus {
         return out;
     }
 
+    // Direct matrix update, independent of how a schedule selects moves.
+    enum class MoveKernel { Legacy = 0, PaperCorrected = 1 };
+
+    inline std::ostream& operator<<(std::ostream& out, MoveKernel kernel)
+    {
+        switch (kernel) {
+            case MoveKernel::Legacy: return out << "Legacy";
+            case MoveKernel::PaperCorrected: return out << "PaperCorrected";
+        }
+        return out << "Unknown";
+    }
+
     // Tri-state request for the apparent-pairs optimization
     // (ReductionParams::use_apparent_pairs); resolution documented there
     enum class ApparentPairs : char {
@@ -129,6 +141,7 @@ namespace oineus {
             std::optional<ColumnRepr> col_repr;
             MatrixTransposeStrategy transpose_strategy{
                     MatrixTransposeStrategy::Auto};
+            MoveKernel kernel{MoveKernel::Legacy};
         };
 
         struct Vineyards {
@@ -246,7 +259,8 @@ namespace oineus {
             out << *p.col_repr;
         else
             out << "inherit";
-        out << ", transpose_strategy = " << p.transpose_strategy << ")";
+        out << ", transpose_strategy = " << p.transpose_strategy
+            << ", kernel = " << p.kernel << ")";
         return out;
     }
 
@@ -255,7 +269,7 @@ namespace oineus {
     {
         return a.strategy == b.strategy
             && a.col_repr == b.col_repr
-            && a.transpose_strategy == b.transpose_strategy;
+            && a.transpose_strategy == b.transpose_strategy && a.kernel == b.kernel;
     }
 
     inline bool operator!=(const ReductionParams::MoveSchedules& a,
