@@ -354,3 +354,33 @@ TEST_CASE("remove_simplices: rejects a non-coface-closed set")
     REQUIRE_THROWS(
             dc.remove_simplices(std::vector<size_t>{3}, stats, 1));
 }
+
+
+TEST_CASE("Corrected cohomological deletion follows a full pivot cascade")
+{
+    // Coboundary-order path bc,ab,az,a,b,c,z. Deleting az moves
+    // the repair target from a to b and then to c, not just to the left.
+    MatrixData d{{}, {}, {}, {1, 2}, {0, 1}, {0}, {2}};
+    Decomp dc(d, d.size(), true);
+    oineus::ReductionParams p;
+    p.n_threads = 1;
+    p.use_clearing = false;
+    p.compute_v = true;
+    dc.reduce(p);
+
+    auto r_only = Decomp::from_reduced_coboundary(dc.r_data, {4, 3});
+    auto s = dc.remove_simplices_cohomology({2});
+    auto t = r_only.remove_simplices_cohomology({2}, true, true);
+    MatrixData expected{{}, {}, {1}, {0}, {}, {}};
+    REQUIRE(dc.r_data == expected);
+    REQUIRE(r_only.r_data == dc.r_data);
+    REQUIRE(r_only._pivots == dc._pivots);
+    REQUIRE(r_only.v_data.empty());
+    REQUIRE(r_only.d_data.empty());
+    REQUIRE(s.max_repair_chain == 2);
+    REQUIRE(s.n_column_additions_r == 2);
+    REQUIRE(s.n_column_additions_v == 2);
+    REQUIRE(t.n_column_additions_r == 2);
+    REQUIRE(t.n_column_additions_v == 0);
+    REQUIRE(dc.is_reduced_consistent());
+}

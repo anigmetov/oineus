@@ -28,6 +28,7 @@ from ._oineus import (
     ManipulationStatsBase,
     MoveSchedulesStats,
     SiRUPStats,
+    CoFSiRUPStats,
     VineyardsStats,
     WarmStartsStats,
 )
@@ -2349,6 +2350,7 @@ _PUBLIC_API_NAMES = [
     "MoveSchedulesStats",
     "WarmStartsStats",
     "SiRUPStats",
+    "CoFSiRUPStats",
     "ReductionParams",
     "ReductionParamsAdvanced",
     "WarmStartsParams",

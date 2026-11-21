@@ -2,6 +2,7 @@
 #include "oineus_type_list.h"
 #include <Eigen/SparseCore>
 #include <optional>
+#include "nanobind/stl/optional.h"
 #include "nanobind/eigen/sparse.h"
 #include "nanobind/stl/set.h"
 #include "nanobind/stl/list.h"
@@ -629,6 +630,23 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
                     "representation and transpose strategy. keep_tombstones is a "
                     "one-shot benchmark mode with generic decomposition consumers "
                     "disabled. Homology only.")
+            .def_static("from_reduced_coboundary",
+                    &Decomposition::from_reduced_coboundary,
+                    nb::arg("r_data"), nb::arg("dimension_sizes") = std::vector<size_t>{},
+                    nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
+                    "Prepare materialized, reduced R-only input in reverse filtration order. "
+                    "Validates sparse structure and unique pivots, not R = D V. "
+                    "Dimension sizes are in ascending geometric order.")
+            .def("remove_simplices_cohomology",
+                    &Decomposition::remove_simplices_cohomology,
+                    nb::arg("cells_to_remove"), nb::arg("assume_triangular") = false,
+                    nb::arg("assume_coface_closed") = false,
+                    nb::arg("col_repr").none() = nb::none(),
+                    nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
+                    "Corrected CoF-SiRUP: locally repair pivot losses after coface-closed "
+                    "deletion in reverse-filtration matrix indices. Mutates to a compact "
+                    "state and returns timing and work counters. Omission of V or D "
+                    "requires explicit provenance or closure assumptions respectively.")
             .def("is_reduced_consistent", &Decomposition::is_reduced_consistent,
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "True if R is reduced and D V == R. Without upper-triangular V, "

@@ -9,6 +9,20 @@ void init_oineus_dcmp_stats(nb::module_& m)
     using SiRUP = oin::SiRUPStats;
     using Stats = oin::DecompositionManipStats;
 
+    using CoF = oin::CoFSiRUPStats;
+    nb::class_<CoF>(m, "CoFSiRUPStats", "Timings and work of corrected cohomological removal")
+            .def_ro("elapsed_total", &CoF::elapsed_total)
+            .def_ro("elapsed_validation", &CoF::elapsed_validation)
+            .def_ro("elapsed_update", &CoF::elapsed_update)
+            .def_ro("elapsed_compaction", &CoF::elapsed_compaction)
+            .def_ro("n_removed", &CoF::n_removed)
+            .def_ro("n_pivot_losses", &CoF::n_pivot_losses)
+            .def_ro("n_column_additions_r", &CoF::n_column_additions_r)
+            .def_ro("n_column_additions_v", &CoF::n_column_additions_v)
+            .def_ro("max_repair_chain", &CoF::max_repair_chain)
+            .def_ro("n_lazy_row_erases", &CoF::n_lazy_row_erases)
+            .def_ro("column_repr", &CoF::column_repr);
+
     using BaseState = std::tuple<
             double, double, double, long long, long long, long long,
             long long, long long, size_t, size_t, size_t, size_t, int, int>;

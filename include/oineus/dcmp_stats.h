@@ -209,6 +209,22 @@ inline std::ostream& operator<<(std::ostream& out, const SiRUPStats& s)
     return out;
 }
 
+// One corrected CoF-SiRUP call. The timed local repair excludes closure
+// checking, materialization, preparation of imported R, and final compaction.
+struct CoFSiRUPStats {
+    double elapsed_total{0.0};
+    double elapsed_validation{0.0};
+    double elapsed_update{0.0};
+    double elapsed_compaction{0.0};
+    std::size_t n_removed{0};
+    std::size_t n_pivot_losses{0};
+    std::size_t n_column_additions_r{0};
+    std::size_t n_column_additions_v{0};
+    std::size_t max_repair_chain{0};
+    std::size_t n_lazy_row_erases{0};
+    ColumnRepr column_repr{ColumnRepr::BitTree};
+};
+
 // Public collector. Passing one object to several manipulation methods keeps
 // the results separated, which is convenient for experiment tables.
 struct DecompositionManipStats {

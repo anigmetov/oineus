@@ -1781,6 +1781,26 @@ namespace oineus {
                               const ReductionParams& params
                               = ReductionParams{});
 
+        // Prepare a materialized R-only reverse-order state. Checks sparse
+        // structure and reducedness and builds pivot ownership, but cannot
+        // certify the provenance R = D V. Dimension sizes are filtration
+        // order (ascending geometric dimension); omit for raw matrix use.
+        static VRUDecomposition from_reduced_coboundary(
+                MatrixData reduced, std::vector<size_t> dimension_sizes = {});
+
+        // Corrected CoF-SiRUP. Input IDs are reverse-filtration matrix indices.
+        // Requires a reduced R admitting a unit upper-triangular V. Retains
+        // that factor if present; otherwise assume_triangular must be true.
+        // Without D, assume_coface_closed must be true. The compact result
+        // supports another update and normal diagram extraction.
+        CoFSiRUPStats remove_simplices_cohomology(
+                const std::vector<size_t>& cells_to_remove,
+                bool assume_triangular = false,
+                bool assume_coface_closed = false,
+                std::optional<ColumnRepr> col_repr = std::nullopt);
+
+        void set_cof_sirup_dims_(const std::vector<size_t>& counts);
+
         // --- manipulation helpers ---
         // Throw std::runtime_error if a manipulation cannot be applied
         // (not reduced, no retained D, or no V).
@@ -5173,6 +5193,257 @@ namespace oineus {
         }
         stats.sirup.elapsed_total += total_timer.elapsed();
         stats.refresh_legacy(stats.sirup);
+    }
+
+    template<class Int>
+    void VRUDecomposition<Int>::set_cof_sirup_dims_(
+            const std::vector<size_t>& counts)
+    {
+        const size_t n_dims = counts.size();
+        dim_first.resize(n_dims);
+        dim_last.resize(n_dims);
+        _dim_first.resize(n_dims);
+        _dim_last.resize(n_dims);
+        is_elz_in_dim_.clear();
+        size_t start = 0, reverse_start = 0;
+        for (size_t d = 0; d < n_dims; ++d) {
+            dim_first[d] = static_cast<Int>(start);
+            start += counts[d];
+            dim_last[d] = static_cast<Int>(start) - 1;
+            _dim_first[d] = static_cast<Int>(reverse_start);
+            reverse_start += counts[n_dims - d - 1];
+            _dim_last[d] = static_cast<Int>(reverse_start) - 1;
+            is_elz_in_dim_[d] = false;
+        }
+        n_rows = start;
+    }
+
+    template<class Int>
+    VRUDecomposition<Int> VRUDecomposition<Int>::from_reduced_coboundary(
+            MatrixData reduced, std::vector<size_t> dimension_sizes)
+    {
+        const size_t n = reduced.size();
+        if (n > static_cast<size_t>(std::numeric_limits<Int>::max()))
+            throw std::runtime_error("from_reduced_coboundary: too many cells");
+        if (dimension_sizes.empty()) dimension_sizes.push_back(n);
+        size_t total = 0;
+        for (size_t count: dimension_sizes) {
+            if (count > n - total)
+                throw std::runtime_error(
+                        "from_reduced_coboundary: invalid dimension sizes");
+            total += count;
+        }
+        if (total != n)
+            throw std::runtime_error(
+                    "from_reduced_coboundary: invalid dimension sizes");
+
+        VRUDecomposition out;
+        out.has_d_data_ = false;
+        out.dualize_ = true;
+        out.set_cof_sirup_dims_(dimension_sizes);
+        out._pivots.assign(n, Int(-1));
+        for (size_t c = 0; c < n; ++c) {
+            const auto& col = reduced[c];
+            Int prev = -1;
+            for (Int row: col) {
+                if (row <= prev or row >= static_cast<Int>(c))
+                    throw std::runtime_error("from_reduced_coboundary: R must "
+                            "have sorted, unique, strictly upper entries");
+                prev = row;
+            }
+            if (prev < 0) continue;
+            if (out._pivots[prev] >= 0)
+                throw std::runtime_error(
+                        "from_reduced_coboundary: duplicate pivot in R");
+            out._pivots[prev] = static_cast<Int>(c);
+        }
+        out.r_data = std::move(reduced);
+        out.is_reduced = true;
+        return out;
+    }
+
+    template<class Int>
+    CoFSiRUPStats VRUDecomposition<Int>::remove_simplices_cohomology(
+            const std::vector<size_t>& cells_to_remove,
+            bool assume_triangular, bool assume_coface_closed,
+            std::optional<ColumnRepr> col_repr)
+    {
+        Timer total_timer;
+        CoFSiRUPStats stats;
+        stats.column_repr = col_repr.value_or(col_repr_);
+        if (not dualize_)
+            throw std::runtime_error(
+                    "CoF-SiRUP: requires a reverse-order coboundary decomposition");
+        if (not is_reduced or has_tombstones())
+            throw std::runtime_error(
+                    "CoF-SiRUP: requires a reduced, non-tombstoned input");
+        if (cells_to_remove.empty()) {
+            stats.elapsed_total = total_timer.elapsed();
+            return stats;
+        }
+        ensure_materialized_();
+        const size_t n = n_rows;
+        if (r_data.size() != n or _pivots.size() != n
+            or (has_d_data_ and d_data.size() != n))
+            throw std::runtime_error(
+                    "CoF-SiRUP: requires materialized square R, not just pivots");
+        const bool track_v = not v_data.empty();
+        if (track_v) {
+            if (v_data.size() != n or not is_unit_upper_triangular_(v_data))
+                throw std::runtime_error(
+                        "CoF-SiRUP: V must be unit upper triangular");
+        }
+        else if (not assume_triangular) {
+            throw std::runtime_error("CoF-SiRUP: R-only input requires "
+                    "assume_triangular=True; its R must admit R = D V "
+                    "with unit upper triangular V");
+        }
+        if (not has_d_data_ and not assume_coface_closed)
+            throw std::runtime_error("CoF-SiRUP: without retained D, verify "
+                    "coface closure separately and set assume_coface_closed=True");
+
+        auto removed = cells_to_remove;
+        std::sort(removed.begin(), removed.end());
+        removed.erase(std::unique(removed.begin(), removed.end()), removed.end());
+        if (removed.back() >= n)
+            throw std::runtime_error("CoF-SiRUP: removal index out of range");
+        const std::unordered_set<size_t> scheduled(removed.begin(), removed.end());
+        if (has_d_data_) {
+            // For coboundary D, removed columns (not surviving columns)
+            // must have no surviving rows. Only inspect these incidence lists.
+            for (size_t i: removed) {
+                for (Int row: d_data[i]) {
+                    if (row < 0 or static_cast<size_t>(row) >= i)
+                        throw std::runtime_error("CoF-SiRUP: invalid coboundary "
+                                "order in a removed column");
+                    if (scheduled.count(static_cast<size_t>(row)) == 0)
+                        throw std::runtime_error("CoF-SiRUP: removal set is not "
+                                "coface-closed (a removed cell has a surviving coface)");
+                }
+            }
+        }
+        stats.n_removed = removed.size();
+        stats.elapsed_validation = total_timer.elapsed();
+
+        Timer update_timer;
+        dispatch_r_traits_(stats.column_repr, [&](auto tag) {
+            using RTraits = typename decltype(tag)::type;
+            typename RTraits::CachedColumn work;
+            bool reserved = false;
+            auto add = [&](IntSparseColumn& dst, const IntSparseColumn& src) {
+                if (not reserved) {
+                    RTraits::reserve(work, n);
+                    reserved = true;
+                }
+                RTraits::load_to_cache(dst, work);
+                RTraits::add_to_cached(src, work);
+                RTraits::load_from_cache(work, dst);
+            };
+            // Only newly exposed pivots need physical removal now. Interior
+            // entries on dead rows are harmless: projection onto live rows
+            // commutes with XOR. Rows scheduled later are still live donors.
+            auto project_low = [&](IntSparseColumn& col, size_t i) {
+                while (not col.empty() and static_cast<size_t>(col.back()) <= i
+                       and scheduled.count(static_cast<size_t>(col.back())) != 0) {
+                    col.pop_back();
+                    ++stats.n_lazy_row_erases;
+                }
+            };
+            for (size_t i: removed) {
+                Int active = _pivots[i];
+                _pivots[i] = -1;
+                if (active < 0) continue;
+                if (static_cast<size_t>(active) <= i
+                    or r_data[active].empty() or r_data[active].back() != Int(i))
+                    throw std::runtime_error("CoF-SiRUP: inconsistent pivot ownership");
+
+                ++stats.n_pivot_losses;
+                size_t chain_length = 0;
+                for (;;) {
+                    auto& col = r_data[active];
+                    project_low(col, i);
+                    if (col.empty()) break;
+                    const Int r = col.back();
+                    Int& owner = _pivots[r];
+                    if (owner < 0) {
+                        owner = active;
+                        break;
+                    }
+                    const Int src = std::min(owner, active);
+                    const Int dst = std::max(owner, active);
+                    add(r_data[dst], r_data[src]);
+                    ++stats.n_column_additions_r;
+                    if (track_v) {
+                        add(v_data[dst], v_data[src]);
+                        ++stats.n_column_additions_v;
+                    }
+                    // The earlier column keeps its pivot; the later column
+                    // becomes the sole active column, with a smaller low.
+                    owner = src;
+                    active = dst;
+                    ++chain_length;
+                }
+                stats.max_repair_chain = std::max(stats.max_repair_chain,
+                                                  chain_length);
+            }
+        });
+        stats.elapsed_update = update_timer.elapsed();
+
+        Timer compaction_timer;
+        // Final projection into compact order. Remap the already-maintained
+        // pivot table and preserve both filtration and matrix-space grading.
+        std::vector<Int> old_to_new(n, Int(-1));
+        size_t remaining = 0, next_removed = 0;
+        for (size_t c = 0; c < n; ++c) {
+            if (next_removed < removed.size() and removed[next_removed] == c)
+                ++next_removed;
+            else
+                old_to_new[c] = static_cast<Int>(remaining++);
+        }
+        std::vector<size_t> survivors_by_dim(dim_first.size(), 0);
+        for (size_t d = 0; d < _dim_first.size(); ++d) {
+            if (_dim_last[d] < _dim_first[d]) continue;
+            const auto lo = std::lower_bound(removed.begin(), removed.end(),
+                                            static_cast<size_t>(_dim_first[d]));
+            const auto hi = std::upper_bound(lo, removed.end(),
+                                            static_cast<size_t>(_dim_last[d]));
+            survivors_by_dim[_dim_first.size() - d - 1]
+                    = static_cast<size_t>(_dim_last[d] - _dim_first[d] + 1)
+                      - static_cast<size_t>(hi - lo);
+        }
+        while (survivors_by_dim.size() > 1 and survivors_by_dim.back() == 0)
+            survivors_by_dim.pop_back();
+
+        auto compact_column = [&](MatrixData& m, size_t c, size_t target) {
+            auto& col = m[c];
+            size_t write = 0;
+            for (Int r: col) {
+                const Int p = old_to_new[r];
+                if (p >= 0) col[write++] = p;
+            }
+            col.resize(write);
+            if (target != c) m[target] = std::move(col);
+        };
+        for (size_t c = 0; c < n; ++c) {
+            const Int target = old_to_new[c];
+            if (target < 0) continue;
+            const auto p = static_cast<size_t>(target);
+            compact_column(r_data, c, p);
+            if (track_v) compact_column(v_data, c, p);
+            if (has_d_data_) compact_column(d_data, c, p);
+            _pivots[p] = _pivots[c] < 0 ? Int(-1) : old_to_new[_pivots[c]];
+        }
+        r_data.resize(remaining);
+        if (track_v) v_data.resize(remaining);
+        if (has_d_data_) d_data.resize(remaining);
+        _pivots.resize(remaining);
+        u_data_t.clear();
+        invalidate_dynamic_();
+        set_cof_sirup_dims_(survivors_by_dim);
+
+        stats.elapsed_compaction = compaction_timer.elapsed();
+        stats.elapsed_total = total_timer.elapsed();
+        return stats;
     }
 
     template<class Int>
