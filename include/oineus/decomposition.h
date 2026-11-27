@@ -594,6 +594,31 @@ namespace oineus {
             using type = T;
         };
 
+        // Duplicate filter over indices [0, n) with O(1) reset: an index is
+        // marked iff its stamp equals the current epoch. Sized on first use
+        // and reused across the moves of one schedule.
+        struct EpochMarks {
+            std::vector<std::uint32_t> stamp;
+            std::uint32_t epoch{0};
+
+            void start(size_t n)
+            {
+                if (stamp.size() < n) stamp.resize(n, 0);
+                if (++epoch == 0) {
+                    std::fill(stamp.begin(), stamp.end(), 0);
+                    epoch = 1;
+                }
+            }
+
+            // true the first time x is inserted since the last start()
+            bool insert(size_t x)
+            {
+                if (stamp[x] == epoch) return false;
+                stamp[x] = epoch;
+                return true;
+            }
+        };
+
         // Matrix columns stay as sorted vectors at rest. The concrete traits
         // fix one transient representation for this whole manipulation.
         template<class RTraits> struct ManipulationScratch {
@@ -604,6 +629,7 @@ namespace oineus {
             CachedColumn v_work;
             Column r_materialized;
             Column v_materialized;
+            EpochMarks marks;
 
             explicit ManipulationScratch(size_t n_rows)
             {
@@ -1689,6 +1715,10 @@ namespace oineus {
 
         // Realize target order `new_to_old` as a sequence of adjacent
         // transpositions (per-dimension). Returns the number performed.
+        // Interruptible. A call that stops part-way through the reorder (an
+        // interrupt or an error after validation) leaves R, V and D in an
+        // intermediate order and marks the decomposition unreduced: discard it
+        // and rebuild from the filtration. Invalid input leaves it untouched.
         size_t transpose_to(const std::vector<size_t>& new_to_old,
                             DecompositionManipStats& stats,
                             const ReductionParams& params = ReductionParams{});
@@ -1710,7 +1740,8 @@ namespace oineus {
         // Move schedule (Piekenbrock-Perea Alg 4/5): realize `new_to_old` as a
         // minimal-size set of moves via a per-dimension LIS. The default uses
         // the paper's greedy Spearman-footrule heuristic; AscendingTarget is
-        // the cardinality-only ablation. Returns #moves.
+        // the cardinality-only ablation. Returns #moves. Interruptible between
+        // moves, with the same effect as for transpose_to.
         size_t apply_move_schedule(const std::vector<size_t>& new_to_old,
                                    DecompositionManipStats& stats,
                                    const ReductionParams& params
@@ -1937,9 +1968,13 @@ namespace oineus {
                                                size_t col,
                                                IntSparseColumn& external);
         static size_t move_column_indexed_(MatrixData& m, MatrixData& ri,
-                                           size_t from, size_t to);
+                                           size_t from, size_t to,
+                                           detail::EpochMarks& marks);
         static size_t move_row_indexed_(MatrixData& m, MatrixData& ri,
-                                        size_t from, size_t to);
+                                        size_t from, size_t to,
+                                        detail::EpochMarks& marks);
+        static size_t relabel_cyclic_(IntSparseColumn& lst, size_t from,
+                                      size_t to);
         static void row_swap_adjacent_indexed_(MatrixData& m, MatrixData& ri,
                                                Int i);
 
@@ -2991,52 +3026,63 @@ namespace oineus {
         std::swap(m[col], external);
     }
 
+    // Relabel one sorted index list under the cyclic move from -> to: indices
+    // between from (exclusive) and to (inclusive) shift one step towards from,
+    // and from becomes to. Entries outside [min, max] are untouched and the
+    // list stays sorted. Returns the number of entries inside the moved range.
+    template<class Int>
+    size_t VRUDecomposition<Int>::relabel_cyclic_(IntSparseColumn& lst,
+                                                  size_t from, size_t to)
+    {
+        const size_t lo = std::min(from, to);
+        const size_t hi = std::max(from, to);
+        auto first = std::lower_bound(lst.begin(), lst.end(),
+                                      static_cast<Int>(lo));
+        auto last = std::upper_bound(first, lst.end(), static_cast<Int>(hi));
+        if (from < to) {
+            if (first != last and *first == static_cast<Int>(from)) {
+                for (auto it = first; std::next(it) != last; ++it)
+                    *it = *std::next(it) - 1;
+                *std::prev(last) = static_cast<Int>(to);
+            }
+            else {
+                for (auto it = first; it != last; ++it) --*it;
+            }
+        }
+        else {
+            if (first != last and *std::prev(last) == static_cast<Int>(from)) {
+                for (auto it = std::prev(last); it != first; --it)
+                    *it = *std::prev(it) + 1;
+                *first = static_cast<Int>(to);
+            }
+            else {
+                for (auto it = first; it != last; ++it) ++*it;
+            }
+        }
+        return static_cast<size_t>(std::distance(first, last));
+    }
+
+    // Columns from..to of m rotate. Every row list naming one of them is
+    // relabelled once: the duplicate filter replaces a sort-unique of all
+    // their entries (O(N) instead of O(N log N) per move). Visiting order is
+    // irrelevant because each list is relabelled independently, and m itself
+    // is only rotated after the loop.
     template<class Int>
     size_t VRUDecomposition<Int>::move_column_indexed_(MatrixData& m,
                                                        MatrixData& ri,
-                                                       size_t from, size_t to)
+                                                       size_t from, size_t to,
+                                                       detail::EpochMarks& marks)
     {
         if (from == to) return 0;
         const size_t lo = std::min(from, to);
         const size_t hi = std::max(from, to);
-        std::vector<Int> affected_rows;
-        for (size_t c = lo; c <= hi; ++c)
-            affected_rows.insert(affected_rows.end(), m[c].begin(), m[c].end());
-        std::sort(affected_rows.begin(), affected_rows.end());
-        affected_rows.erase(
-                std::unique(affected_rows.begin(), affected_rows.end()),
-                affected_rows.end());
-
+        marks.start(ri.size());
         size_t n_scanned = hi - lo + 1;
-        for (Int r: affected_rows) {
-            auto& columns = ri[static_cast<size_t>(r)];
-            auto first = std::lower_bound(columns.begin(), columns.end(),
-                                          static_cast<Int>(lo));
-            auto last = std::upper_bound(first, columns.end(),
-                                         static_cast<Int>(hi));
-            n_scanned += static_cast<size_t>(std::distance(first, last));
-            if (from < to) {
-                if (first != last and *first == static_cast<Int>(from)) {
-                    for (auto it = first; std::next(it) != last; ++it)
-                        *it = *std::next(it) - 1;
-                    *std::prev(last) = static_cast<Int>(to);
-                }
-                else {
-                    for (auto it = first; it != last; ++it) --*it;
-                }
-            }
-            else {
-                if (first != last
-                    and *std::prev(last) == static_cast<Int>(from)) {
-                    for (auto it = std::prev(last); it != first; --it)
-                        *it = *std::prev(it) + 1;
-                    *first = static_cast<Int>(to);
-                }
-                else {
-                    for (auto it = first; it != last; ++it) ++*it;
-                }
-            }
-        }
+        for (size_t c = lo; c <= hi; ++c)
+            for (Int r: m[c])
+                if (marks.insert(static_cast<size_t>(r)))
+                    n_scanned += relabel_cyclic_(ri[static_cast<size_t>(r)],
+                                                 from, to);
 
         if (from < to)
             std::rotate(m.begin() + from, m.begin() + from + 1,
@@ -3046,53 +3092,23 @@ namespace oineus {
         return n_scanned;
     }
 
+    // Rows from..to rotate: the transpose of move_column_indexed_.
     template<class Int>
     size_t VRUDecomposition<Int>::move_row_indexed_(MatrixData& m,
                                                     MatrixData& ri, size_t from,
-                                                    size_t to)
+                                                    size_t to,
+                                                    detail::EpochMarks& marks)
     {
         if (from == to) return 0;
         const size_t lo = std::min(from, to);
         const size_t hi = std::max(from, to);
-        std::vector<Int> affected_columns;
-        for (size_t r = lo; r <= hi; ++r)
-            affected_columns.insert(affected_columns.end(), ri[r].begin(),
-                                    ri[r].end());
-        std::sort(affected_columns.begin(), affected_columns.end());
-        affected_columns.erase(
-                std::unique(affected_columns.begin(), affected_columns.end()),
-                affected_columns.end());
-
+        marks.start(m.size());
         size_t n_scanned = hi - lo + 1;
-        for (Int c: affected_columns) {
-            auto& column = m[static_cast<size_t>(c)];
-            auto first = std::lower_bound(column.begin(), column.end(),
-                                          static_cast<Int>(lo));
-            auto last = std::upper_bound(first, column.end(),
-                                         static_cast<Int>(hi));
-            n_scanned += static_cast<size_t>(std::distance(first, last));
-            if (from < to) {
-                if (first != last and *first == static_cast<Int>(from)) {
-                    for (auto it = first; std::next(it) != last; ++it)
-                        *it = *std::next(it) - 1;
-                    *std::prev(last) = static_cast<Int>(to);
-                }
-                else {
-                    for (auto it = first; it != last; ++it) --*it;
-                }
-            }
-            else {
-                if (first != last
-                    and *std::prev(last) == static_cast<Int>(from)) {
-                    for (auto it = std::prev(last); it != first; --it)
-                        *it = *std::prev(it) + 1;
-                    *first = static_cast<Int>(to);
-                }
-                else {
-                    for (auto it = first; it != last; ++it) ++*it;
-                }
-            }
-        }
+        for (size_t r = lo; r <= hi; ++r)
+            for (Int c: ri[r])
+                if (marks.insert(static_cast<size_t>(c)))
+                    n_scanned += relabel_cyclic_(m[static_cast<size_t>(c)],
+                                                 from, to);
 
         if (from < to)
             std::rotate(ri.begin() + from, ri.begin() + from + 1,
@@ -3363,29 +3379,40 @@ namespace oineus {
         // Initially position p holds old cell p, whose target is old_to_new[p].
         std::vector<size_t> key = invert_perm(new_to_old);
 
-        // Bubble sort key to ascending via adjacent transpositions; the number
-        // of swaps equals the number of inversions (Kendall tau), which is
-        // optimal for adjacent transpositions. O(n^2) scan is acceptable for a
-        // vineyards baseline (the paper notes vineyards is inherently O(m^2)).
+        // Insertion sort of key via adjacent transpositions: each cell sinks
+        // left past the larger keys in front of it. Every swap removes one
+        // inversion, so the count equals the Kendall tau distance, the
+        // minimum for adjacent transpositions, and the driver's own work is
+        // O(n + inversions). A bubble sort with full passes swaps the same set
+        // of cell pairs, in a different order, and scans O(n * max leftward
+        // displacement) positions. Vineyard updates depend on the order, so R,
+        // V and the column-addition counts may differ from the bubble sort's.
         size_t count = 0;
-        dispatch_r_traits_(column_repr, [&](auto tag) {
-            using RTraits = typename decltype(tag)::type;
-            detail::ManipulationScratch<RTraits> scratch(n_rows);
-            bool changed = true;
-            while (changed) {
-                changed = false;
-                for (size_t p = 0; p + 1 < n; ++p) {
-                    if (key[p] > key[p + 1]) {
+        try {
+            dispatch_r_traits_(column_repr, [&](auto tag) {
+                using RTraits = typename decltype(tag)::type;
+                detail::ManipulationScratch<RTraits> scratch(n_rows);
+                for (size_t q = 1; q < n; ++q) {
+                    if (q % 4096 == 0 && oineus::interrupted())
+                        throw oineus::interrupted_exception{};
+                    for (size_t p = q; p > 0 and key[p - 1] > key[p]; --p) {
+                        if (count % 256 == 0 && oineus::interrupted())
+                            throw oineus::interrupted_exception{};
                         transpose_impl_<RTraits>(
-                                p, stats.vineyards, params.n_threads,
+                                p - 1, stats.vineyards, params.n_threads,
                                 params.vineyards.transpose_strategy, scratch);
-                        std::swap(key[p], key[p + 1]);
+                        std::swap(key[p - 1], key[p]);
                         ++count;
-                        changed = true;
                     }
                 }
-            }
-        });
+            });
+        }
+        catch (...) {
+            // R = DV stays valid, but for an intermediate order nobody recorded:
+            // mark the decomposition unusable rather than silently wrong
+            is_reduced = false;
+            throw;
+        }
 
         if (stats.collect_nnz) {
             stats.vineyards.nnz_r_after = matrix_nnz_(r_data);
@@ -3537,17 +3564,19 @@ namespace oineus {
         n_scanned += static_cast<long long>(ri_r_[i].size());
 
         // Snapshot every column whose low can change, so the pivot index can be
-        // updated locally after the cyclic conjugation.
+        // updated locally after the cyclic conjugation. Order is irrelevant:
+        // after the move R is reduced, so no two candidates share a low.
         std::vector<size_t> candidates;
         candidates.reserve(j - i + 1 + columns_i.size() + columns_j.size());
-        for (size_t c = i; c <= j; ++c) candidates.push_back(c);
-        candidates.insert(candidates.end(), columns_i.begin(), columns_i.end());
-        candidates.insert(candidates.end(), columns_j.begin(), columns_j.end());
+        scratch.marks.start(n_rows);
+        auto add_candidate = [&](size_t c) {
+            if (scratch.marks.insert(c)) candidates.push_back(c);
+        };
+        for (size_t c = i; c <= j; ++c) add_candidate(c);
+        for (size_t c: columns_i) add_candidate(c);
+        for (size_t c: columns_j) add_candidate(c);
         for (size_t r = i; r <= j; ++r)
-            for (Int c: ri_r_[r]) candidates.push_back(static_cast<size_t>(c));
-        std::sort(candidates.begin(), candidates.end());
-        candidates.erase(std::unique(candidates.begin(), candidates.end()),
-                         candidates.end());
+            for (Int c: ri_r_[r]) add_candidate(static_cast<size_t>(c));
         std::vector<Int> old_lows(candidates.size(), Int(-1));
         for (size_t k = 0; k < candidates.size(); ++k)
             if (not r_data[candidates[k]].empty())
@@ -3609,17 +3638,17 @@ namespace oineus {
         // adjacent crossings.
         Timer perm_timer;
         n_scanned += static_cast<long long>(
-                move_column_indexed_(r_data, ri_r_, i, j));
+                move_column_indexed_(r_data, ri_r_, i, j, scratch.marks));
         n_scanned += static_cast<long long>(
-                move_column_indexed_(v_data, ri_v_, i, j));
+                move_column_indexed_(v_data, ri_v_, i, j, scratch.marks));
         n_scanned += static_cast<long long>(
-                move_column_indexed_(d_data, ri_d_, i, j));
+                move_column_indexed_(d_data, ri_d_, i, j, scratch.marks));
         n_scanned += static_cast<long long>(
-                move_row_indexed_(r_data, ri_r_, i, j));
+                move_row_indexed_(r_data, ri_r_, i, j, scratch.marks));
         n_scanned += static_cast<long long>(
-                move_row_indexed_(v_data, ri_v_, i, j));
+                move_row_indexed_(v_data, ri_v_, i, j, scratch.marks));
         n_scanned += static_cast<long long>(
-                move_row_indexed_(d_data, ri_d_, i, j));
+                move_row_indexed_(d_data, ri_d_, i, j, scratch.marks));
         stats.elapsed_permute += perm_timer.elapsed();
 
         // The saved donor becomes column j after applying the same row move.
@@ -3641,15 +3670,13 @@ namespace oineus {
             if (old_lows[k] >= 0
                 and _pivots[old_lows[k]] == static_cast<Int>(candidates[k]))
                 _pivots[old_lows[k]] = -1;
+        // a cyclic relabel is a bijection: candidates stay distinct
         for (size_t& c: candidates) {
             if (c == i)
                 c = j;
             else if (i < c and c <= j)
                 --c;
         }
-        std::sort(candidates.begin(), candidates.end());
-        candidates.erase(std::unique(candidates.begin(), candidates.end()),
-                         candidates.end());
         for (size_t c: candidates)
             if (not r_data[c].empty())
                 _pivots[r_data[c].back()] = static_cast<Int>(c);
@@ -3763,8 +3790,13 @@ namespace oineus {
         // Old indices until the conjugation. The first repair changes only
         // moved/crossed columns; the second repairs collisions caused by the
         // row move. Include both sets when refreshing pivot ownership.
+        // Order is irrelevant (see move_right_impl_); duplicates are filtered.
         std::vector<size_t> candidates;
-        for (size_t c = j; c <= i; ++c) candidates.push_back(c);
+        scratch.marks.start(n_rows);
+        auto add_candidate = [&](size_t c) {
+            if (scratch.marks.insert(c)) candidates.push_back(c);
+        };
+        for (size_t c = j; c <= i; ++c) add_candidate(c);
         std::vector<size_t> columns_j;
         if (paper) {
             const auto& faces = d_data[i];
@@ -3781,25 +3813,22 @@ namespace oineus {
                 const Int owner = _pivots[r];
                 if (owner < 0) continue;
                 const size_t c = static_cast<size_t>(owner);
-                candidates.push_back(c);
+                add_candidate(c);
                 columns_j.push_back(c == i ? j : (j <= c && c < i ? c + 1 : c));
             }
         }
         else {
             for (size_t r = j; r <= i; ++r)
-                for (Int c: ri_r_[r]) candidates.push_back(static_cast<size_t>(c));
+                for (Int c: ri_r_[r]) add_candidate(static_cast<size_t>(c));
             if (_dim_first.size() == 1) {
-                for (size_t c = 0; c < r_data.size(); ++c) candidates.push_back(c);
+                for (size_t c = 0; c < r_data.size(); ++c) add_candidate(c);
             }
             else if (move_dim + 1 < _dim_first.size()) {
                 const size_t lo = static_cast<size_t>(_dim_first[move_dim + 1]);
                 const size_t hi = static_cast<size_t>(_dim_last[move_dim + 1]);
-                for (size_t c = lo; c <= hi; ++c) candidates.push_back(c);
+                for (size_t c = lo; c <= hi; ++c) add_candidate(c);
             }
         }
-        std::sort(candidates.begin(), candidates.end());
-        candidates.erase(std::unique(candidates.begin(), candidates.end()),
-                         candidates.end());
         std::vector<Int> old_lows(candidates.size(), Int(-1));
         for (size_t k = 0; k < candidates.size(); ++k)
             if (not r_data[candidates[k]].empty())
@@ -3852,17 +3881,17 @@ namespace oineus {
 
         Timer perm_timer;
         n_scanned += static_cast<long long>(
-                move_column_indexed_(r_data, ri_r_, i, j));
+                move_column_indexed_(r_data, ri_r_, i, j, scratch.marks));
         n_scanned += static_cast<long long>(
-                move_column_indexed_(v_data, ri_v_, i, j));
+                move_column_indexed_(v_data, ri_v_, i, j, scratch.marks));
         n_scanned += static_cast<long long>(
-                move_column_indexed_(d_data, ri_d_, i, j));
+                move_column_indexed_(d_data, ri_d_, i, j, scratch.marks));
         n_scanned += static_cast<long long>(
-                move_row_indexed_(r_data, ri_r_, i, j));
+                move_row_indexed_(r_data, ri_r_, i, j, scratch.marks));
         n_scanned += static_cast<long long>(
-                move_row_indexed_(v_data, ri_v_, i, j));
+                move_row_indexed_(v_data, ri_v_, i, j, scratch.marks));
         n_scanned += static_cast<long long>(
-                move_row_indexed_(d_data, ri_d_, i, j));
+                move_row_indexed_(d_data, ri_d_, i, j, scratch.marks));
         stats.elapsed_permute += perm_timer.elapsed();
 
         // RestoreLeft repeatedly cancels the maximal duplicate low, always
@@ -3945,15 +3974,13 @@ namespace oineus {
             if (old_lows[k] >= 0
                 and _pivots[old_lows[k]] == static_cast<Int>(candidates[k]))
                 _pivots[old_lows[k]] = -1;
+        // a cyclic relabel is a bijection: candidates stay distinct
         for (size_t& c: candidates) {
             if (c == i)
                 c = j;
             else if (j <= c and c < i)
                 ++c;
         }
-        std::sort(candidates.begin(), candidates.end());
-        candidates.erase(std::unique(candidates.begin(), candidates.end()),
-                         candidates.end());
         for (size_t c: candidates)
             if (not r_data[c].empty())
                 _pivots[r_data[c].back()] = static_cast<Int>(c);
@@ -4125,6 +4152,7 @@ namespace oineus {
         };
 
         size_t n_moves_done = 0;
+        try {
         dispatch_r_traits_(column_repr, [&](auto tag) {
             using RTraits = typename decltype(tag)::type;
             detail::ManipulationScratch<RTraits> scratch(n_rows);
@@ -4150,6 +4178,8 @@ namespace oineus {
                     }
                     schedule_seconds += choice_timer.elapsed();
                     if (source == target) continue;
+                    if (oineus::interrupted())
+                        throw oineus::interrupted_exception{};
                     move_impl_<RTraits>(
                             source, target, stats.move_schedules,
                             params.n_threads,
@@ -4278,6 +4308,8 @@ namespace oineus {
                     schedule_seconds += choice_timer.elapsed();
 
                     const size_t cell = movable[best_index];
+                    if (oineus::interrupted())
+                        throw oineus::interrupted_exception{};
                     move_impl_<RTraits>(
                             best_source, best_target, stats.move_schedules,
                             params.n_threads,
@@ -4294,11 +4326,19 @@ namespace oineus {
                 }
             }
         });
+        }
+        catch (...) {
+            // valid R = DV for an unrecorded intermediate order: mark unusable
+            is_reduced = false;
+            throw;
+        }
 
-        if (pos != new_to_old)
+        if (pos != new_to_old) {
+            is_reduced = false;   // the factors follow an unintended order
             throw std::runtime_error(
                     "apply_move_schedule: internal scheduler did not realize "
                     "the requested permutation");
+        }
 
         stats.move_schedules.elapsed_schedule_build += schedule_seconds;
         stats.move_schedules.final_footrule = footrule(pos);

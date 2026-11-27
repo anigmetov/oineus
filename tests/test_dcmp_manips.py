@@ -2,6 +2,7 @@
 schedules, Luo-Nelson warm-start updates) and the DecompositionManipStats
 struct. Correctness is checked at the index-pairing level against a from-scratch
 reduction of the (permuted/edited) boundary matrix."""
+import os
 import pickle
 
 import numpy as np
@@ -493,6 +494,32 @@ def test_cohomology_reorder_matches_full_recompute(method):
     dcmp.reduce(reduce_params())
     getattr(dcmp, method)(nto_mat)
     assert _keys_equal(_coh_dgm_keys(dcmp, f1), key)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGINT delivery via os.kill is POSIX-only")
+@pytest.mark.parametrize("method", ["transpose_to", "apply_move_schedule"])
+def test_interrupted_reorder_marks_decomposition_unusable(method):
+    # A reorder stopped by Ctrl-C leaves a valid R = DV for an intermediate
+    # order; the decomposition must refuse further manipulation instead of
+    # silently composing a retried permutation with the partial one.
+    import signal
+    import threading
+
+    dcmp = grid_decomposition(side=30, seed=21)
+    new_to_old = within_dim_permutation(dcmp, seed=22)
+    timer = threading.Timer(0.2, lambda: os.kill(os.getpid(), signal.SIGINT))
+    timer.start()
+    try:
+        getattr(dcmp, method)(new_to_old)
+    except KeyboardInterrupt:
+        pass
+    else:
+        pytest.skip("the reorder finished before the interrupt arrived")
+    finally:
+        timer.cancel()
+        timer.join()
+    with pytest.raises(RuntimeError, match="reduced"):
+        getattr(dcmp, method)(new_to_old)
 
 
 def test_update_with_edits_dualize_raises():
