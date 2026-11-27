@@ -2893,7 +2893,12 @@ namespace oineus {
                     m, n_threads, n_rows, transpose_strategy);
             ri.resize(
                     n_rows); // one list per row, including trailing empty rows
-            for (auto& lst: ri) std::sort(lst.begin(), lst.end());
+            // Every transpose kernel visits columns in index order, so each row
+            // list comes out sorted; a serial per-row sort here used to undo
+            // most of the parallel speedup of the transpose.
+            assert(std::all_of(ri.begin(), ri.end(), [](const auto& lst) {
+                return std::is_sorted(lst.begin(), lst.end());
+            }));
             return ri;
         };
         ri_r_ = build(r_data);
@@ -4806,8 +4811,10 @@ namespace oineus {
         MatrixData ri = transpose_for_rows_(
                 v_data, n_threads, n_rows, transpose_strategy);
         ri.resize(n_rows);              // one list per row, including trailing empty rows
-        for(auto& lst : ri)
-            std::sort(lst.begin(), lst.end());
+        // rows come out sorted (see make_dynamic)
+        assert(std::all_of(ri.begin(), ri.end(), [](const auto& lst) {
+            return std::is_sorted(lst.begin(), lst.end());
+        }));
         ri_v_ = std::move(ri);
         // ri_r_, ri_d_ intentionally left empty; is_dynamic_ stays false.
     }
