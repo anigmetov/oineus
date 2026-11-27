@@ -496,6 +496,43 @@ def test_cohomology_reorder_matches_full_recompute(method):
     assert _keys_equal(_coh_dgm_keys(dcmp, f1), key)
 
 
+@pytest.mark.parametrize("method", ["transpose_to", "apply_move_schedule", "update_with_permutation"])
+def test_cohomology_restore_elz_after_reorder_is_exact(method):
+    # After a cohomology reorder, restore_elz() (all dimensions) must reach the
+    # unique ELZ factors of the target, including the vertex block, which is the
+    # LAST block of the reversed matrix layout.
+    def vr(x):
+        return oin.vr_filtration(np.ascontiguousarray(x), max_dim=2, max_diameter=float("inf"))
+
+    for seed in range(8):
+        rng = np.random.default_rng(seed)
+        x0 = rng.random((14, 2))
+        x1 = x0 + 0.08 * rng.standard_normal(x0.shape)
+        f0 = vr(x0)
+        n = f0.size()
+        # carry f0's cells to the moved points: same cells, new diameters
+        f1 = pickle.loads(pickle.dumps(f0))
+        cells = f0.cells()
+        vals = [max((np.linalg.norm(x1[a] - x1[b]) for a in c.vertices for b in c.vertices), default=0.0)
+                for c in cells]
+        f1.set_values(vals)
+        nto_fil = list(f1.inv_sorting_permutation())
+        nto_mat = [(n - 1) - nto_fil[(n - 1) - k] for k in range(n)]
+
+        exact = oin.Decomposition(f1, True)
+        exact.reduce(reduce_params())
+
+        dcmp = oin.Decomposition(f0, True)
+        dcmp.reduce(reduce_params())
+        params = oin.ReductionParams()
+        params.warm_starts.ensure_v_triangular = True
+        getattr(dcmp, method)(nto_mat, oin.DecompositionManipStats(), params)
+        dcmp.restore_elz()
+        assert dcmp.n_elz_violators(1) == 0
+        assert dcmp.r_data == exact.r_data
+        assert dcmp.v_data == exact.v_data
+
+
 @pytest.mark.skipif(os.name == "nt", reason="SIGINT delivery via os.kill is POSIX-only")
 @pytest.mark.parametrize("method", ["transpose_to", "apply_move_schedule"])
 def test_interrupted_reorder_marks_decomposition_unusable(method):

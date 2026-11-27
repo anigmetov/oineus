@@ -2421,7 +2421,8 @@ namespace oineus {
     {
         if (_dim < n_dims() and _dim >= 0)
             return _dim_first[_dim];
-        // in cohomology, coboundary of vertices is interesting
+        // in cohomology the matrix starts with the (zero) top-dimensional
+        // block, so the whole matrix is the range (see range_end_)
         if (dualize() or n_dims() == 0)
             return 0;
         // in homology, boundary of vertices is empty, we should start from dim 1
@@ -2429,22 +2430,16 @@ namespace oineus {
     }
 
     // return the end of interesting range
-    // if dim > top dimensions, use all dimensions except top_dim for cohomology
+    // if dim > top dimensions, the range runs to the end of the matrix. In
+    // cohomology the matrix-space blocks are reversed (set_dims_): the top
+    // dimension comes first and the vertices last, so stopping one block early
+    // skipped the vertex coboundaries, which can violate ELZ after a
+    // manipulation. The top-dimensional block is zero there and costs nothing.
     template<class Int>
     size_t VRUDecomposition<Int>::range_end_(dim_type _dim) const
     {
         if (_dim < n_dims() and _dim >= 0)
             return _dim_last[_dim] + 1;
-        // all dims
-        if (dualize()) {
-            // for cohomology: 0..dim-1
-            if (n_dims() > 2) {
-                return _dim_last[n_dims() - 2] + 1;
-            } else {
-                return _dim_last.back() + 1;
-            }
-        }
-        // for homology: 1...dim
         return _dim_last.back() + 1;
     }
 
