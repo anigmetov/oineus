@@ -10,6 +10,7 @@
 #include <numeric>
 #include <pthread.h>
 #include <set>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -432,66 +433,155 @@ namespace oineus {
         logger->debug("thread {}, EXIT reduction, stats = {}", thread_idx, stats);
     }
 
-    // Matrix is the at-rest column container (std::vector<SparseColumn<Int>>),
-    // templated so the SBO column type flows through without a copy.
-    template<class Matrix>
-    size_t restore_elz_column_serial(Matrix& r_data,
-            Matrix& v_data,
-            Matrix* u_data_t,
+    // ELZ restore of one column of the at-rest matrices (r_data, v_data: sorted
+    // columns), the kernel of restore_elz(). Walk V[j]'s entries from the largest
+    // index down. Entry i is undone -- column i added to column j in V, and in R
+    // unless v_only -- when (i < j and R[i] == 0) or (R[j] != 0 and R[i] != 0 and
+    // low(R[j]) > low(R[i])); otherwise it is kept. V is unit upper-triangular, so
+    // an undo removes i and toggles only smaller entries: the candidates strictly
+    // decrease, each index is visited at most once, and kept entries are final.
+    // (An undone V[i] that does not end with i would stall the walk forever, so
+    // it throws instead.) The additions happen in the working columns v_work,
+    // r_work (RTraits' cached column, reused across the columns of one
+    // restore_elz() call), and the column is written back once at the end;
+    // kept_v and undone are reused scratch. Returns the number of undone
+    // additions.
+    //
+    // An undo adds a zero column or one with a smaller low, so low(R[j]) and
+    // whether R[j] is zero never change; neither do those of the earlier
+    // columns, restored before j. The rule reads nothing else, which lets the
+    // fast path below decide on the at-rest column, and R[j] be loaded only
+    // when it first changes.
+    //
+    // U^T (u_data_t, when held and not v_only): undoing i adds row j of U to row
+    // i, i.e. u_data_t[j] to u_data_t[i]. Row j does not change while column j is
+    // processed (the diagonal j is never undone), so the rows are updated after
+    // the walk. An interrupt (polled within the walk) therefore leaves column j
+    // untouched in R, V and U^T, and the earlier columns restored, so R = D V
+    // and U V = I still hold (unless v_only).
+    //
+    // work accumulates the flips and scanned entries across the columns of one
+    // restore_elz() call; the walk polls for an interrupt and resets it once it
+    // reaches restore_elz_poll_work (the caller polls between columns the same
+    // way). The U^T updates count as work but are never interrupted.
+    inline constexpr size_t restore_elz_poll_work = size_t(1) << 16;
+
+    template<class RTraits>
+    size_t restore_elz_column_at_rest(typename RTraits::Matrix& r_data,
+            typename RTraits::Matrix& v_data,
+            typename RTraits::Matrix* u_data_t,
             size_t current_col,
-            bool v_only)
+            bool v_only,
+            typename RTraits::CachedColumn& v_work,
+            typename RTraits::CachedColumn& r_work,
+            std::vector<typename RTraits::Int>& kept_v,
+            std::vector<typename RTraits::Int>& undone,
+            size_t& work)
     {
-        using Int = typename Matrix::value_type::value_type;
-        using MatrixTraits = SimpleSparseMatrixTraits<Int, 2>;
+        using Int = typename RTraits::Int;
+        using Column = typename RTraits::Column;
 
-        size_t n_fixes = 0;
-        size_t bottom_offset = 0;
+        Column& v_col = v_data[current_col];
+        Column& r_col = r_data[current_col];
+        const Int j = static_cast<Int>(current_col);
+        const bool is_death = not r_col.empty();
+        const Int r_low = is_death ? r_col.back() : Int(-1);
 
-        auto& current_v_col = v_data[current_col];
-        auto& current_r_col = r_data[current_col];
+        auto must_undo = [&](Int i) {
+            const Column& r_i = r_data[i];
+            return r_i.empty() ? (i < j) : (is_death and r_low > r_i.back());
+        };
 
-        // Scan V from the bottom. If we undo an addition at row k, entries strictly below k
-        // are unchanged (upper-triangular V), so `bottom_offset` remains valid.
-        while (bottom_offset < current_v_col.size()) {
-            const size_t v_idx = current_v_col.size() - 1 - bottom_offset;
-            const Int added_col = current_v_col[v_idx];
+        // Fast path: most columns need no undo. Until the first undo the walk
+        // visits the original entries in decreasing order, so a reverse scan of
+        // the at-rest column decides it; it also locates the largest entry to
+        // undo, above which every entry is kept unchanged.
+        size_t n_head = v_col.size();
+        while (n_head > 0 and not must_undo(v_col[n_head - 1]))
+            --n_head;
+        work += v_col.size() - n_head + 1;
+        if (n_head == 0)
+            return 0;
 
-            const bool is_current_col_death = not MatrixTraits::is_zero(current_r_col);
-            const bool is_added_col_zero = MatrixTraits::is_zero(r_data[added_col]);
+        v_work.load(std::span<const Int>(v_col.data(), n_head));
 
-            const bool added_zero_column = (added_col < static_cast<Int>(current_col) && is_added_col_zero);
-            const bool added_non_killing_column = (is_current_col_death && !is_added_col_zero &&
-                    (MatrixTraits::low(&current_r_col) > MatrixTraits::low(&r_data[added_col])));
+        // A zero R[j] only receives zero columns, so R changes only for a death
+        // column and an added R[i] != 0; load R[j] at the first such addition
+        const bool track_r = is_death and not v_only;
+        bool r_loaded = false;
 
-            if (added_zero_column || added_non_killing_column) {
-                MatrixTraits::add_to_column(current_v_col, v_data[added_col]);
-                if (not v_only) {
-                    MatrixTraits::add_to_column(current_r_col, r_data[added_col]);
-                    if (u_data_t) {
-                        MatrixTraits::add_to_column((*u_data_t)[added_col], (*u_data_t)[current_col]);
+        kept_v.clear();     // survivors, in decreasing order
+        undone.clear();
+
+        while (true) {
+            const Int i = RTraits::low(v_work);
+            if (i < 0)
+                break;
+
+            if (must_undo(i)) {
+                const Column& v_i = v_data[i];
+                if (v_i.empty() or v_i.back() != i)
+                    throw std::runtime_error("restore_elz: V is not unit upper-triangular (column "
+                            + std::to_string(i) + ")");
+                RTraits::add_to_cached(v_i, v_work);
+                work += v_i.size();
+                const Column& r_i = r_data[i];
+                if (track_r and not r_i.empty()) {
+                    if (not r_loaded) {
+                        RTraits::load_to_cache(r_col, r_work);
+                        r_loaded = true;
+                        work += r_col.size();
                     }
+                    RTraits::add_to_cached(r_i, r_work);
+                    work += r_i.size();
                 }
-                ++n_fixes;
+                undone.push_back(i);
             } else {
-                ++bottom_offset;
+                kept_v.push_back(i);
+                v_work.flip(i);     // clear the survivor from the working V
+                ++work;
+            }
+
+            if (work >= restore_elz_poll_work) {
+                work = 0;
+                if (oineus::interrupted())
+                    throw oineus::interrupted_exception{};    // column j not written yet
             }
         }
 
-        return n_fixes;
+        // V[j]: the survivors in ascending order, then the untouched entries
+        // above the first undo
+        Column new_v_col;
+        new_v_col.reserve(kept_v.size() + (v_col.size() - n_head));
+        new_v_col.insert(new_v_col.end(), kept_v.rbegin(), kept_v.rend());
+        new_v_col.insert(new_v_col.end(), v_col.begin() + n_head, v_col.end());
+        v_col.swap(new_v_col);
+
+        if (r_loaded)
+            RTraits::load_from_cache(r_work, r_col);
+
+        if (u_data_t != nullptr and not v_only) {
+            const Column& u_row_j = (*u_data_t)[current_col];
+            for (Int i : undone) {
+                work += (*u_data_t)[i].size() + u_row_j.size();
+                RTraits::add_to_column((*u_data_t)[i], u_row_j);
+            }
+        }
+
+        return undone.size();
     }
 
-    // Parallel ELZ restore of one column, using a working representative. The
-    // earlier naive version XORed columns with std::set_symmetric_difference, which
-    // reallocates a fresh column on every add and dominated the (serial, dense)
-    // cohomology ELZ restore. This one caches the current R and V into reusable
-    // working columns
+    // Parallel ELZ restore of one column, using a working representative: the
+    // in-reduction counterpart of restore_elz_column_at_rest (same rule and walk),
+    // reading neighbour columns through the atomic RV matrix. It caches the
+    // current R and V into reusable working columns
     // (v_work, r_work -- whatever cached column the RV traits selected:
     // BitTree/Heap/Full/Set), does every XOR in that representation allocation-free,
     // and materializes once at the end. The caller owns v_work/r_work and reuses
     // them across its column block, so the O(n) dense buffer is allocated once per
     // worker, not per column.
     //
-    // Reformulation of the same algorithm: walk V's entries from the largest index
+    // In detail: walk V's entries from the largest index
     // down (= bottom-up in the sorted column). The current max is the candidate
     // `added_col`. If it triggers an undo, XOR its column into V and R -- V is
     // upper-triangular so this removes added_col and toggles only SMALLER entries,
@@ -1609,6 +1699,16 @@ namespace oineus {
         size_t n_elz_violators_in_dim(dim_type dim, int n_threads) const;
         // std::vector<int8_t> mark_elz_violators_in_dim(dim_type dim, int n_threads) const;
 
+        // Bring R, V (and U^T, when held) to ELZ form in dimension dim, or in
+        // all dimensions for k_all_dims, by undoing every column addition the
+        // left-to-right reduction would not make (restore_elz_column_at_rest,
+        // on working columns of the decomposition's col_repr). v_only: only V
+        // changes; R and U^T are left as they are. Serial: n_threads is
+        // ignored. Throws, before changing anything, when V is not unit
+        // upper-triangular in the range. An interrupt leaves the columns before
+        // the current one restored, the rest untouched, and the ELZ flags as
+        // they were. The Python binding releases the GIL: the decomposition must
+        // not be used from another thread meanwhile.
         void restore_elz(dim_type dim, bool v_only, bool verbose, int n_threads);
 
         size_t n_dims() const { return dim_first.size(); }
@@ -2472,7 +2572,7 @@ namespace oineus {
             throw std::runtime_error("VRUDecomposition: cannot restore ELZ without V matrix");
         }
 
-        size_t n_violators = 0;
+        [[maybe_unused]] size_t n_violators = 0;   // read only by IC, which may be compiled out
         // Keep the all-dims sentinel out of the dualize remap: _dim_from_dim
         // maps k_all_dims to n_dims() when dualize (size_t wrap-around), and
         // set_is_elz_flag would then record key n_dims() -- one that no checker
@@ -2486,14 +2586,60 @@ namespace oineus {
 
         if (verbose) { IC(dim, range_start_idx, range_end_idx); }
 
+        if (v_data.size() != r_data.size() or range_end_idx > r_data.size())
+            throw std::runtime_error("restore_elz: R has " + std::to_string(r_data.size())
+                    + " columns, V has " + std::to_string(v_data.size())
+                    + ", the dimension blocks end at column " + std::to_string(range_end_idx));
+        if (has_matrix_u() and u_data_t.size() != v_data.size())
+            throw std::runtime_error("restore_elz: U^T has " + std::to_string(u_data_t.size())
+                    + " rows, V has " + std::to_string(v_data.size()) + " columns");
+
+        // The ELZ factors have a unit upper-triangular V, and the undo walk
+        // relies on it; reject any other V before changing anything. V is block
+        // diagonal by dimension, so the undone columns lie in the range too (the
+        // kernel still checks each one it undoes).
+        for (size_t c = range_start_idx; c < range_end_idx; ++c)
+            if (v_data[c].empty() or v_data[c].back() != static_cast<Int>(c))
+                throw std::runtime_error("restore_elz: V is not unit upper-triangular (column "
+                        + std::to_string(c) + "); a warm start keeps V triangular only with "
+                        "params.warm_starts.ensure_v_triangular or params.warm_starts.use_clearing");
+
         Timer timer;
 
-        for (size_t current_col = range_start_idx; current_col < range_end_idx; ++current_col) {
-            n_violators += restore_elz_column_serial(r_data, v_data, has_matrix_u() ? &u_data_t : nullptr, current_col, v_only);
+        // Rewritten columns make any row index stale, also after an interrupt
+        // that leaves earlier columns restored.
+        bool changed = false;
+        try {
+            dispatch_r_traits_(col_repr_, [&](auto tag) {
+                using RTraits = typename decltype(tag)::type;
+                // one pair of working columns for the whole pass; V indices are
+                // below v_data.size(), R indices below n_rows
+                detail::ManipulationScratch<RTraits> scratch(std::max(n_rows, v_data.size()));
+                std::vector<Int> kept_v;
+                std::vector<Int> undone;
+                MatrixData* u_data_t_ptr = has_matrix_u() ? &u_data_t : nullptr;
+                size_t work = 0;
 
-            if (current_col % 100 == 0 && oineus::interrupted())
-                throw oineus::interrupted_exception{};
+                for (size_t current_col = range_start_idx; current_col < range_end_idx; ++current_col) {
+                    const size_t n_fixes = restore_elz_column_at_rest<RTraits>(r_data, v_data, u_data_t_ptr,
+                            current_col, v_only, scratch.v_work, scratch.r_work, kept_v, undone, work);
+                    n_violators += n_fixes;
+                    changed = changed or n_fixes > 0;
+
+                    if (work >= restore_elz_poll_work) {
+                        work = 0;
+                        if (oineus::interrupted())
+                            throw oineus::interrupted_exception{};
+                    }
+                }
+            });
+        } catch (...) {
+            if (changed)
+                invalidate_dynamic_();
+            throw;
         }
+        if (changed)
+            invalidate_dynamic_();
 
         set_is_elz_flag(_dim, true);
 

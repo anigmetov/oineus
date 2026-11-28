@@ -655,7 +655,8 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
             .def("n_elz_violators", &Decomposition::n_elz_violators, nb::arg("n_threads")=8)
             .def("n_elz_violators_in_dim", &Decomposition::n_elz_violators_in_dim, nb::arg("dim"), nb::arg("n_threads")=8)
             .def("is_column_elz", &Decomposition::is_column_elz, nb::arg("column_idx"))
-            .def("restore_elz", &Decomposition::restore_elz, nb::arg("dim")=oin::k_invalid_index, nb::arg("v_only")=false, nb::arg("verbose")=false, nb::arg("n_threads")=1)
+            .def("restore_elz", &Decomposition::restore_elz, nb::arg("dim")=oin::k_invalid_index, nb::arg("v_only")=false, nb::arg("verbose")=false, nb::arg("n_threads")=1,
+                    nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
             .def("compute_u_from_v", &Decomposition::compute_u_from_v, nb::arg("dim")=oin::k_invalid_index, nb::arg("n_threads")=1, nb::arg("verbose")=false)
             .def("compute_u_from_v_1", &Decomposition::compute_u_from_v_1, nb::arg("dim")=oin::k_invalid_index, nb::arg("n_threads")=1, nb::arg("verbose")=false);
 

@@ -1,3 +1,5 @@
+import os
+import pickle
 import random
 
 import numpy as np
@@ -225,3 +227,467 @@ def test_serial_without_clearing_ignores_restore_elz():
 
     dcmp.reduce(params)
     assert dcmp.timings.restore_elz == 0.0
+
+
+# restore_elz from non-ELZ starting points. The ELZ factors R, V of a filtration
+# are unique -- those of the serial reduction without clearing -- and
+# restore_elz must reach them from any decomposition R = D V with R reduced and
+# V unit upper-triangular.
+
+ALL_REPRS = [oin.ColumnRepr.Set, oin.ColumnRepr.Heap, oin.ColumnRepr.Full, oin.ColumnRepr.BitTree]
+
+
+def full_vr(points):
+    # infinite cutoff: moving the points changes the values, not the cells
+    return oin.vr_filtration(np.ascontiguousarray(points), max_dim=2, max_diameter=float("inf"))
+
+
+def exact_params(col_repr=oin.ColumnRepr.BitTree, compute_u=False):
+    params = oin.ReductionParams()
+    params.n_threads = 1
+    params.use_clearing = False
+    params.compute_v = True
+    params.compute_u = compute_u
+    params.advanced.col_repr = col_repr
+    return params
+
+
+def filtration_pair(family, seed):
+    """Two filtrations on the same cells, and the new_to_old map between their orders."""
+    rng = np.random.default_rng(seed)
+    if family == "vr":
+        x0 = rng.random((14, 2))
+        x1 = x0 + 0.08 * rng.standard_normal(x0.shape)
+        f0 = full_vr(x0)
+        f1 = pickle.loads(pickle.dumps(f0))
+        f1.set_values([max((np.linalg.norm(x1[a] - x1[b]) for a in c.vertices for b in c.vertices), default=0.0)
+                       for c in f0.cells()])
+        return f0, f1, list(f1.inv_sorting_permutation())
+    d0 = rng.random((8, 8))
+    d1 = d0.copy()
+    for _ in range(6):
+        r, c = rng.integers(0, 8, 2)
+        d1[r, c] = rng.random()
+    f0 = oin.freudenthal_filtration(d0, max_dim=2)
+    f1 = oin.freudenthal_filtration(np.ascontiguousarray(d1), max_dim=2)
+    old_index = {c.uid: c.sorted_id for c in f0.cells()}
+    return f0, f1, [old_index[c.uid] for c in f1.cells()]
+
+
+def matrix_space(new_to_old, dualize):
+    """A new_to_old map of filtration indices as the decomposition's matrix indices."""
+    n = len(new_to_old)
+    if not dualize:
+        return list(new_to_old)
+    # cohomology stores filtration index f at matrix index n - 1 - f
+    return [(n - 1) - new_to_old[(n - 1) - k] for k in range(n)]
+
+
+def parallel_params(clearing, col_repr=oin.ColumnRepr.BitTree):
+    params = oin.ReductionParams()
+    params.n_threads = 8
+    params.use_clearing = clearing
+    params.compute_v = True
+    params.advanced.col_repr = col_repr
+    # small chunks interleave the threads more, which leaves more violations
+    params.advanced.chunk_size = 16
+    return params
+
+
+def unrestored_start(start, family, seed, dualize, col_repr=oin.ColumnRepr.BitTree):
+    """A decomposition R = D V that is in general not ELZ, and the filtration it decomposes.
+
+    parallel-clearing / parallel: 8-thread reduction with V, with or without clearing;
+    warm: serial exact reduction of one filtration, warm-started to the other.
+    """
+    f0, f1, new_to_old = filtration_pair(family, seed)
+    dcmp = oin.Decomposition(f0, dualize)
+    if start == "warm":
+        dcmp.reduce(exact_params(col_repr))
+        params = oin.ReductionParams()
+        params.warm_starts.ensure_v_triangular = True
+        dcmp.update_with_permutation(matrix_space(new_to_old, dualize), oin.DecompositionManipStats(), params)
+        return dcmp, f1
+    dcmp.reduce(parallel_params(start == "parallel-clearing", col_repr))
+    return dcmp, f0
+
+
+def to_masks(cols):
+    return [sum(1 << i for i in col) for col in cols]
+
+
+def from_masks(masks):
+    cols = []
+    for m in masks:
+        col = []
+        while m:
+            lowest = m & -m
+            col.append(lowest.bit_length() - 1)
+            m ^= lowest
+        cols.append(col)
+    return cols
+
+
+def inverse_rows(v_cols):
+    """Rows of V^{-1} over Z/2, for a unit upper-triangular V given by sorted columns."""
+    masks = to_masks(v_cols)
+    rows = [[] for _ in v_cols]
+    for j in range(len(v_cols)):
+        # back substitution for V x = e_j; x is column j of V^{-1}
+        rest = 1 << j
+        while rest:
+            k = rest.bit_length() - 1
+            rows[k].append(j)
+            rest ^= masks[k]
+    return rows
+
+
+def restored_blocks(dcmp, n, dualize):
+    """Matrix index range [lo, hi] of every dimension with at least two cells that
+    restore_elz() covers: all of them in cohomology, all but the vertices in homology."""
+    blocks = []
+    for d, (lo, hi) in enumerate(zip(dcmp.dim_first, dcmp.dim_last)):
+        if dualize:
+            lo, hi = n - 1 - hi, n - 1 - lo
+        elif d == 0:
+            continue
+        if hi > lo:
+            blocks.append((lo, hi))
+    return blocks
+
+
+def scrambled_factors(r_cols, v_cols, u_rows, blocks, seed, n_additions):
+    """ELZ factors R, V, U with n_additions random column additions that ELZ forbids.
+
+    Adding column i to column j > i of the same dimension, when R[i] == 0 or
+    0 <= low(R[i]) < low(R[j]), keeps R = D V reduced with the same lows and V
+    unit upper-triangular; U = V^{-1} follows by adding row j to row i.
+    """
+    rng = random.Random(seed)
+    low = [col[-1] if col else -1 for col in r_cols]
+    r, v, u = to_masks(r_cols), to_masks(v_cols), to_masks(u_rows)
+    n_done = 0
+    while n_done < n_additions:
+        lo, hi = rng.choice(blocks)
+        i, j = sorted(rng.sample(range(lo, hi + 1), 2))
+        if low[i] >= 0:
+            if not low[i] < low[j]:
+                continue
+            r[j] ^= r[i]
+        v[j] ^= v[i]
+        u[i] ^= u[j]
+        n_done += 1
+    return from_masks(r), from_masks(v), from_masks(u)
+
+
+@pytest.mark.parametrize("start", ["parallel-clearing", "parallel", "warm"])
+@pytest.mark.parametrize("family", ["vr", "grid"])
+@pytest.mark.parametrize("dualize", [False, True])
+def test_restore_elz_reaches_exact_factors(dualize, family, start):
+    n_violators_before = 0
+    for seed in range(4):
+        dcmp, fil = unrestored_start(start, family, seed, dualize)
+        n_violators_before += dcmp.n_elz_violators(1)
+        dcmp.restore_elz()
+        _, r_exact, v_exact = _reduce_and_capture(fil, dualize, exact_params(), decomp_threads=1)
+        assert dcmp.n_elz_violators(1) == 0
+        assert dcmp.r_data == r_exact
+        assert dcmp.v_data == v_exact
+    # an uncleared parallel reduction of these small inputs is often ELZ already
+    if start != "parallel":
+        assert n_violators_before > 0
+
+
+@pytest.mark.parametrize("start", ["parallel-clearing", "warm"])
+@pytest.mark.parametrize("dualize", [False, True])
+def test_restore_elz_updates_held_u(dualize, start):
+    # U = V^{-1} is held by rows (u_data_t). Undoing the addition of column i to
+    # column j adds row j of U to row i, so after the restore U is the inverse of
+    # the ELZ V: the U of the serial reduction without clearing.
+    for seed in range(3):
+        dcmp, fil = unrestored_start(start, "vr", seed, dualize)
+        u_before = inverse_rows(dcmp.v_data)
+        dcmp.u_data_t = u_before
+        dcmp.restore_elz()
+        exact, _, v_exact = _reduce_and_capture(fil, dualize, exact_params(compute_u=True), decomp_threads=1)
+        assert dcmp.v_data == v_exact
+        assert dcmp.u_data_t != u_before
+        assert dcmp.u_data_t == exact.u_data_t
+        assert dcmp.u_data_t == inverse_rows(dcmp.v_data)
+
+
+@pytest.mark.parametrize("start", ["parallel-clearing", "warm"])
+@pytest.mark.parametrize("dualize", [False, True])
+def test_restore_elz_same_result_for_every_column_representation(dualize, start):
+    # restore_elz adds columns in working columns of the col_repr that reduce()
+    # recorded. From the same unrestored R, V every representation must reach the
+    # exact factors.
+    for seed in range(2):
+        src, fil = unrestored_start(start, "grid", seed, dualize)
+        r_start, v_start = src.r_data, src.v_data
+        _, r_exact, v_exact = _reduce_and_capture(fil, dualize, exact_params(), decomp_threads=1)
+        assert v_start != v_exact
+        for col_repr in ALL_REPRS:
+            dcmp = oin.Decomposition(fil, dualize)
+            dcmp.reduce(exact_params(col_repr))
+            dcmp.r_data = r_start
+            dcmp.v_data = v_start
+            dcmp.restore_elz()
+            assert dcmp.r_data == r_exact
+            assert dcmp.v_data == v_exact
+
+
+@pytest.mark.parametrize("col_repr", ALL_REPRS)
+@pytest.mark.parametrize("family", ["vr", "grid"])
+@pytest.mark.parametrize("dualize", [False, True])
+def test_restore_elz_undoes_scrambled_exact_factors(dualize, family, col_repr):
+    # Deterministic starts with many violations of both kinds (zero columns and
+    # columns with a smaller low), chained through earlier scrambled columns.
+    # The full restore brings R, V and the held U back to the ELZ factors;
+    # v_only brings back V and leaves R and U as they were.
+    fil, _, _ = filtration_pair(family, 5)
+    dcmp, r_exact, v_exact = _reduce_and_capture(fil, dualize, exact_params(col_repr, compute_u=True),
+                                                 decomp_threads=1)
+    u_exact = dcmp.u_data_t
+    blocks = restored_blocks(dcmp, fil.size(), dualize)
+    for seed in range(3):
+        r_s, v_s, u_s = scrambled_factors(r_exact, v_exact, u_exact, blocks, seed, fil.size())
+        assert r_s != r_exact and v_s != v_exact
+        for v_only in (True, False):
+            dcmp.r_data, dcmp.v_data, dcmp.u_data_t = r_s, v_s, u_s
+            assert dcmp.n_elz_violators(1) > 0
+            dcmp.restore_elz(v_only=v_only)
+            assert dcmp.v_data == v_exact
+            if v_only:
+                assert dcmp.r_data == r_s
+                assert dcmp.u_data_t == u_s
+            else:
+                assert dcmp.r_data == r_exact
+                assert dcmp.u_data_t == u_exact
+
+
+@pytest.mark.parametrize("dualize", [False, True])
+def test_restore_elz_v_only_changes_only_v(dualize):
+    # v_only: V reaches the ELZ V; R and the held U^T are left as they were. These
+    # warm starts have R != exact R, so the full restore would change R.
+    for seed in range(3):
+        dcmp, fil = unrestored_start("warm", "vr", seed, dualize)
+        r_before = dcmp.r_data
+        u_before = inverse_rows(dcmp.v_data)
+        dcmp.u_data_t = u_before
+        dcmp.restore_elz(v_only=True)
+        _, r_exact, v_exact = _reduce_and_capture(fil, dualize, exact_params(), decomp_threads=1)
+        assert r_before != r_exact
+        assert dcmp.v_data == v_exact
+        assert dcmp.r_data == r_before
+        assert dcmp.u_data_t == u_before
+
+
+@pytest.mark.parametrize("dualize", [False, True])
+def test_restore_elz_by_dimension(dualize):
+    # restore_elz(d) changes only the matrix block of dimension d; restoring each
+    # dimension in turn reaches the exact factors
+    dcmp, fil = unrestored_start("warm", "vr", 1, dualize)
+    assert dcmp.n_elz_violators(1) > 0
+    n = fil.size()
+    for d in (1, 2, 0):
+        lo, hi = dcmp.dim_first[d], dcmp.dim_last[d]
+        if dualize:
+            lo, hi = n - 1 - hi, n - 1 - lo
+        r_before, v_before = dcmp.r_data, dcmp.v_data
+        dcmp.restore_elz(d)
+        r_after, v_after = dcmp.r_data, dcmp.v_data
+        assert dcmp.n_elz_violators_in_dim(d, 1) == 0
+        assert all(r_after[k] == r_before[k] and v_after[k] == v_before[k]
+                   for k in range(n) if not lo <= k <= hi)
+    _, r_exact, v_exact = _reduce_and_capture(fil, dualize, exact_params(), decomp_threads=1)
+    assert dcmp.r_data == r_exact
+    assert dcmp.v_data == v_exact
+
+
+@pytest.mark.parametrize("dualize", [False, True])
+def test_serial_reduction_with_clearing_restores_requested_dims(dualize):
+    # the serial reduction with clearing calls restore_elz on dims_to_restore_elz
+    for family in ("vr", "grid"):
+        fil, _, _ = filtration_pair(family, 3)
+        _, r_exact, v_exact = _reduce_and_capture(fil, dualize, exact_params(), decomp_threads=1)
+        params = oin.ReductionParams()
+        params.n_threads = 1
+        params.use_clearing = True
+        params.compute_v = True
+        _, _, v_unrestored = _reduce_and_capture(fil, dualize, params, decomp_threads=1)
+        assert v_unrestored != v_exact
+        params.advanced.dims_to_restore_elz = [0, 1, 2]
+        _, r_restored, v_restored = _reduce_and_capture(fil, dualize, params, decomp_threads=1)
+        assert r_restored == r_exact
+        assert v_restored == v_exact
+
+
+def pairing(r_cols):
+    return {(col[-1], c) for c, col in enumerate(r_cols) if col}
+
+
+@pytest.mark.parametrize("method", ["apply_move_schedule", "transpose_to"])
+@pytest.mark.parametrize("family", ["vr", "grid"])
+@pytest.mark.parametrize("dualize", [False, True])
+def test_restore_elz_drops_the_stale_row_index(dualize, family, method):
+    # make_dynamic builds the row indices of R and V that the reorders reuse.
+    # restore_elz rewrites columns, so it must drop them: with a stale index,
+    # apply_move_schedule broke R = D V and transpose_to crashed.
+    n_violators_before = 0
+    for seed in range(3):
+        f0, f1, new_to_old = filtration_pair(family, seed)
+        dcmp = oin.Decomposition(f0, dualize)
+        dcmp.reduce(parallel_params(clearing=True))
+        n_violators = dcmp.n_elz_violators(1)
+        n_violators_before += n_violators
+        dcmp.make_dynamic()
+        assert dcmp.is_dynamic()
+        dcmp.restore_elz()
+        if n_violators > 0:
+            assert not dcmp.is_dynamic()
+        getattr(dcmp, method)(matrix_space(new_to_old, dualize))
+        assert dcmp.is_reduced_consistent()
+        _, r_exact, v_exact = _reduce_and_capture(f1, dualize, exact_params(), decomp_threads=1)
+        assert pairing(dcmp.r_data) == pairing(r_exact)
+        dcmp.restore_elz()
+        assert dcmp.r_data == r_exact
+        assert dcmp.v_data == v_exact
+    assert n_violators_before > 0
+
+
+@pytest.mark.parametrize("dualize", [False, True])
+def test_restore_elz_keeps_the_row_index_when_nothing_changes(dualize):
+    fil, _, _ = filtration_pair("grid", 0)
+    dcmp = oin.Decomposition(fil, dualize)
+    dcmp.reduce(exact_params())
+    dcmp.make_dynamic()
+    dcmp.restore_elz()
+    assert dcmp.is_dynamic()
+
+
+@pytest.mark.parametrize("family", ["vr", "grid"])
+@pytest.mark.parametrize("dualize", [False, True])
+def test_restore_elz_rejects_a_non_triangular_v(dualize, family):
+    # A warm start with neither ensure_v_triangular nor clearing can leave V not
+    # upper-triangular. restore_elz must raise before changing anything; the old
+    # kernel looped forever on some of these and set the ELZ flags on others.
+    n_rejected = 0
+    for seed in range(4):
+        f0, _, new_to_old = filtration_pair(family, seed)
+        dcmp = oin.Decomposition(f0, dualize)
+        dcmp.reduce(exact_params())
+        params = oin.ReductionParams()
+        params.warm_starts.ensure_v_triangular = False
+        params.warm_starts.use_clearing = False
+        dcmp.update_with_permutation(matrix_space(new_to_old, dualize), oin.DecompositionManipStats(), params)
+        r_before, v_before = dcmp.r_data, dcmp.v_data
+        if all(col and col[-1] == c for c, col in enumerate(v_before)):
+            continue
+        n_rejected += 1
+        dcmp.make_dynamic()
+        with pytest.raises(RuntimeError, match="unit upper-triangular"):
+            dcmp.restore_elz()
+        assert dcmp.r_data == r_before
+        assert dcmp.v_data == v_before
+        assert dcmp.is_dynamic()
+    assert n_rejected > 0
+
+
+def dense(cols, n):
+    m = np.zeros((n, n), dtype=np.float32)
+    for j, col in enumerate(cols):
+        m[col, j] = 1
+    return m
+
+
+def staircase_decomposition(n, seed, col_repr):
+    """A raw decomposition far from ELZ, holding U = V^{-1}.
+
+    D[i] = rows 0..i is reduced, so its ELZ factors are R = D and V = U = I; the
+    decomposition holds R = D V for a dense random unit upper-triangular V
+    instead. Every off-diagonal entry of V is a violation, and the restore costs
+    about n^3 / 12 flips.
+    """
+    rng = np.random.default_rng(seed)
+    v = np.triu(rng.random((n, n)) < 0.5, 1) | np.eye(n, dtype=bool)
+    # (D V)[i, j] is the sum of V[k, j] over k >= i
+    r = np.cumsum(v[::-1, :], axis=0)[::-1, :] % 2 == 1
+    dcmp = oin.Decomposition([list(range(i + 1)) for i in range(n)], n)
+    dcmp.reduce(exact_params(col_repr, compute_u=True))
+    dcmp.v_data = [np.flatnonzero(v[:, j]).tolist() for j in range(n)]
+    dcmp.r_data = [np.flatnonzero(r[:, j]).tolist() for j in range(n)]
+    dcmp.u_data_t = inverse_rows(dcmp.v_data)
+    return dcmp
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGINT delivery via os.kill is POSIX-only")
+@pytest.mark.parametrize("col_repr", [oin.ColumnRepr.BitTree, oin.ColumnRepr.Set])
+def test_interrupted_restore_elz_leaves_valid_factors(col_repr):
+    # The binding releases the GIL and installs the SIGINT guard, so Ctrl-C stops
+    # a long restore promptly. The columns before the interrupted one are
+    # restored and the rest untouched: R = D V and U V = I still hold, the row
+    # index is dropped, and a second call completes the restore.
+    import signal
+    import threading
+    import time
+
+    n = 1600
+    dcmp = staircase_decomposition(n, 0, col_repr)
+    d = dense(dcmp.d_data, n)
+    n_violators_before = dcmp.n_elz_violators_in_dim(0, 1)
+    dcmp.make_dynamic()
+    fired = []
+
+    def interrupt():
+        fired.append(time.perf_counter())
+        os.kill(os.getpid(), signal.SIGINT)
+
+    timer = threading.Timer(0.2, interrupt)
+    timer.start()
+    try:
+        dcmp.restore_elz(0)
+    except KeyboardInterrupt:
+        latency = time.perf_counter() - fired[0]
+    else:
+        latency = None
+    finally:
+        timer.cancel()
+        timer.join()
+    if latency is None:
+        assert not fired, "the interrupt arrived but restore_elz did not stop"
+        pytest.skip("restore_elz finished before the interrupt")
+    assert latency < 0.5
+    v = dense(dcmp.v_data, n)
+    # the products are exact small integers; some BLAS builds (macOS Accelerate)
+    # raise spurious floating-point flags in matmul
+    with np.errstate(all="ignore"):
+        assert np.array_equal((d @ v) % 2, dense(dcmp.r_data, n))
+        assert np.array_equal((dense(dcmp.u_data_t, n).T @ v) % 2, np.eye(n))
+    assert not dcmp.is_dynamic()
+    assert 0 < dcmp.n_elz_violators_in_dim(0, 1) < n_violators_before
+    dcmp.restore_elz(0)
+    assert dcmp.r_data == [list(range(i + 1)) for i in range(n)]
+    assert dcmp.v_data == [[j] for j in range(n)]
+    assert dcmp.u_data_t == [[j] for j in range(n)]
+
+
+def test_restore_elz_rejects_a_held_u_of_the_wrong_size():
+    fil, _, _ = filtration_pair("grid", 0)
+    dcmp = oin.Decomposition(fil, False)
+    dcmp.reduce(parallel_params(clearing=True))
+    dcmp.u_data_t = [[0]]
+    v_before = dcmp.v_data
+    with pytest.raises(RuntimeError, match="U\\^T has 1 rows"):
+        dcmp.restore_elz()
+    assert dcmp.v_data == v_before
+
+
+@pytest.mark.parametrize("name", ["r_data", "v_data"])
+def test_restore_elz_rejects_factors_of_the_wrong_size(name):
+    fil, _, _ = filtration_pair("grid", 0)
+    dcmp = oin.Decomposition(fil, False)
+    dcmp.reduce(parallel_params(clearing=True))
+    setattr(dcmp, name, getattr(dcmp, name)[:-1])
+    with pytest.raises(RuntimeError, match="R has"):
+        dcmp.restore_elz()
