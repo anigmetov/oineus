@@ -119,7 +119,7 @@ void init_oineus_common(nb::module_& m)
             .value("Parallel", oin::MatrixTransposeStrategy::Parallel,
                    "parallel column-scatter transpose")
             .value("ParallelRow", oin::MatrixTransposeStrategy::ParallelRow,
-                   "parallel row-scatter transpose")
+                   "parallel row-scatter transpose (the column scatter with one thread)")
             .value("Bucket", oin::MatrixTransposeStrategy::Bucket,
                    "parallel bucketed transpose");
 

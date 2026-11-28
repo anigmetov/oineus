@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <vector>
 
@@ -247,6 +248,196 @@ TEST_CASE("Parallel col->row: dense rows")
         cols[c].assign(merged.begin(), merged.end());
     }
     check_against_reference<Int>(cols);
+}
+
+TEST_CASE("Parallel col->row: skewed column and row sizes")
+{
+    // The count pass, the column scatter and the bucket split the columns by
+    // nonzeros and the row scatter splits the rows by entries, so here the
+    // worker ranges differ from equal splits, and a column (row) longer than
+    // nnz / n_threads leaves some column (row) ranges empty
+    using Int = int;
+    using MatrixTraits = oineus::SimpleSparseMatrixTraits<Int, 2>;
+
+    const Int n_rows = 3000;
+    std::mt19937_64 rng(31337);
+    std::vector<Int> all_rows(static_cast<size_t>(n_rows));
+    std::iota(all_rows.begin(), all_rows.end(), Int(0));
+    // len distinct rows, sorted: a partial Fisher-Yates shuffle of all_rows
+    auto random_column = [&](size_t len) {
+        for (size_t i = 0; i < len; ++i) {
+            std::uniform_int_distribution<size_t> pick(i, all_rows.size() - 1);
+            std::swap(all_rows[i], all_rows[pick(rng)]);
+        }
+        std::vector<Int> rows(all_rows.begin(), all_rows.begin() + static_cast<std::ptrdiff_t>(len));
+        std::sort(rows.begin(), rows.end());
+        return rows;
+    };
+
+    std::vector<Matrix<Int>> cases;
+    // long columns in the last 5%, short or empty ones before them
+    {
+        Matrix<Int> cols(2000);
+        for (size_t c = 0; c < cols.size(); ++c) {
+            const auto rows = random_column(c < 1900 ? c % 3 : 200 + c % 200);
+            cols[c].assign(rows.begin(), rows.end());
+        }
+        cases.push_back(std::move(cols));
+    }
+    // Zipf-like sizes, longest first
+    {
+        Matrix<Int> cols(1500);
+        for (size_t c = 0; c < cols.size(); ++c) {
+            const auto rows = random_column(static_cast<size_t>(n_rows) / (c + 1));
+            cols[c].assign(rows.begin(), rows.end());
+        }
+        cases.push_back(std::move(cols));
+    }
+    // one full column holding most of the nonzeros, in the middle and at the end
+    for (size_t full : {size_t(17), size_t(299)}) {
+        Matrix<Int> cols(300);
+        for (size_t c = 0; c < cols.size(); ++c) {
+            const auto rows = random_column(c == full ? static_cast<size_t>(n_rows) : c % 2);
+            cols[c].assign(rows.begin(), rows.end());
+        }
+        cases.push_back(std::move(cols));
+    }
+    // one row in every column, holding most of the nonzeros
+    {
+        const Int hot_row = 1234;
+        Matrix<Int> cols(2000);
+        for (size_t c = 0; c < cols.size(); ++c) {
+            auto rows = random_column(c % 2);
+            if (std::find(rows.begin(), rows.end(), hot_row) == rows.end()) {
+                rows.push_back(hot_row);
+                std::sort(rows.begin(), rows.end());
+            }
+            cols[c].assign(rows.begin(), rows.end());
+        }
+        cases.push_back(std::move(cols));
+    }
+
+    for (const auto& cols : cases) {
+        check_against_reference<Int>(cols);
+        check_against_reference<Int>(cols, 5, cols.size() - 3, n_rows);
+
+        const Matrix<Int> expected = col_to_row_reference<Int>(cols, 0, cols.size(), n_rows);
+        size_t nnz = 0, max_len = 0;
+        for (const auto& col : cols) {
+            nnz += col.size();
+            max_len = std::max(max_len, static_cast<size_t>(col.size()));
+        }
+        for (int threads : {3, 16}) {
+            for (bool prefer_row_scatter : {false, true}) {
+                REQUIRE(MatrixTraits::col_to_row_format_parallel(
+                                cols, threads, 0, cols.size(), n_rows,
+                                prefer_row_scatter, /*allow_bucket=*/false)
+                        == expected);
+            }
+            REQUIRE(MatrixTraits::col_to_row_format_bucket(
+                            cols, threads, 0, cols.size(), n_rows)
+                    == expected);
+
+            // contiguous ascending ranges covering every column, each within
+            // one column of an equal share
+            std::vector<size_t> range;
+            REQUIRE(MatrixTraits::nnz_balanced_ranges(
+                            cols, 0, cols.size(), static_cast<size_t>(threads), range)
+                    == nnz);
+            REQUIRE(range.size() == static_cast<size_t>(threads) + 1);
+            REQUIRE(range.front() == 0);
+            REQUIRE(range.back() == cols.size());
+            REQUIRE(std::is_sorted(range.begin(), range.end()));
+            const size_t share = (nnz + threads - 1) / threads;
+            for (int w = 0; w < threads; ++w) {
+                size_t load = 0;
+                for (size_t c = range[w]; c < range[w + 1]; ++c) {
+                    load += cols[c].size();
+                }
+                REQUIRE(load <= share + max_len);
+            }
+        }
+    }
+}
+
+TEST_CASE("Parallel col->row: routing decision")
+{
+    using MatrixTraits = oineus::SimpleSparseMatrixTraits<int, 2>;
+    const size_t big = MatrixTraits::bucket_min_rows;
+    const size_t cut = MatrixTraits::bucket_max_nnz_per_row;
+
+    REQUIRE(big == (size_t(1) << 20));
+    REQUIRE(cut == 47);
+    // the size gate and the density cut
+    REQUIRE_FALSE(MatrixTraits::bucket_preferred(big - 1, 0, 8));
+    REQUIRE(MatrixTraits::bucket_preferred(big, 0, 8));
+    REQUIRE(MatrixTraits::bucket_preferred(big, cut * big - 1, 8));
+    REQUIRE_FALSE(MatrixTraits::bucket_preferred(big, cut * big, 8));
+    // one thread (n_threads <= 0 runs one worker) takes the bucket except on Apple Silicon
+#if defined(__APPLE__) && defined(__aarch64__)
+    constexpr bool one_thread_bucket = false;
+#else
+    constexpr bool one_thread_bucket = true;
+#endif
+    for (int threads : {-1, 0, 1}) {
+        REQUIRE(MatrixTraits::bucket_preferred(big, 0, threads) == one_thread_bucket);
+    }
+    for (int threads : {2, 16, 40}) {
+        REQUIRE(MatrixTraits::bucket_preferred(big, 0, threads));
+    }
+
+    // the router asks bucket_preferred with the caller's thread count, after
+    // the bucket is allowed and the size fits
+    Matrix<int> cols(64);
+    for (size_t c = 0; c < cols.size(); ++c)
+        cols[c] = {static_cast<int>(c), static_cast<int>(big - 1)};
+    for (int threads : {-1, 0, 1}) {
+        REQUIRE(MatrixTraits::routes_to_bucket(cols, threads, 0, cols.size(), big, true) == one_thread_bucket);
+    }
+    for (int threads : {2, 16}) {
+        REQUIRE(MatrixTraits::routes_to_bucket(cols, threads, 0, cols.size(), big, true));
+        REQUIRE_FALSE(MatrixTraits::routes_to_bucket(cols, threads, 0, cols.size(), big, false));
+        REQUIRE_FALSE(MatrixTraits::routes_to_bucket(cols, threads, 0, cols.size(), big - 1, true));
+    }
+    // col_end is clamped to the matrix, as in the router
+    REQUIRE(MatrixTraits::routes_to_bucket(cols, 8, 0, std::numeric_limits<size_t>::max(), big, true));
+
+    // the density scan counts the columns in [col_start, col_end): 48, 47 and
+    // 46 columns of 2^20 entries each (only their sizes are read; 200 MB)
+    Matrix<int> dense(48);
+    for (auto& col : dense)
+        col.resize(big);
+    REQUIRE_FALSE(MatrixTraits::routes_to_bucket(dense, 8, 0, dense.size(), big, true));
+    REQUIRE_FALSE(MatrixTraits::routes_to_bucket(dense, 8, 1, dense.size(), big, true));
+    REQUIRE(MatrixTraits::routes_to_bucket(dense, 8, 2, dense.size(), big, true));
+    REQUIRE(MatrixTraits::routes_to_bucket(dense, 8, 0, 46, big, true));
+}
+
+TEST_CASE("Parallel col->row: routed transpose above the size gate")
+{
+    // sparse columns over 2^20 + 37 rows: the router takes the bucket where
+    // bucket_preferred says so, the column scatter elsewhere, the same output
+    using Int = int;
+    using MatrixTraits = oineus::SimpleSparseMatrixTraits<Int, 2>;
+    const Int n_rows = static_cast<Int>(MatrixTraits::bucket_min_rows) + 37;
+    const Matrix<Int> cols = make_sparse_columns<Int>(20000, n_rows, 6, 0.8, 4242);
+    const Matrix<Int> expected = col_to_row_reference<Int>(cols, 0, cols.size(), n_rows);
+
+    for (int threads : {-1, 0, 1, 2, 16}) {
+        for (bool prefer_row_scatter : {false, true}) {
+            REQUIRE(MatrixTraits::col_to_row_format_parallel(
+                            cols, threads, 0, cols.size(), n_rows, prefer_row_scatter)
+                    == expected);
+        }
+    }
+    // derived num_rows and a subrange; the last row is set, so that the
+    // derived count does not depend on the standard library's distributions
+    Matrix<Int> with_last_row = cols;
+    if (with_last_row[14999].empty() || with_last_row[14999].back() != n_rows - 1)
+        with_last_row[14999].push_back(n_rows - 1);
+    const Matrix<Int> expected_sub = col_to_row_reference<Int>(with_last_row, 100, 15000);
+    REQUIRE(expected_sub.size() == static_cast<size_t>(n_rows));
+    REQUIRE(MatrixTraits::col_to_row_format_parallel(with_last_row, 4, 100, 15000) == expected_sub);
 }
 
 TEST_CASE("Parallel col->row: long Int instantiation")

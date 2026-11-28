@@ -340,6 +340,69 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
         return row_format;
     }
 
+    // Routing of col_to_row_format_parallel between the scatters and the
+    // bucket (calibration in its comment)
+    static constexpr size_t bucket_min_rows = size_t(1) << 20;
+    static constexpr size_t bucket_max_nnz_per_row = 47;
+#if defined(__APPLE__) && defined(__aarch64__)
+    static constexpr int bucket_min_threads = 2;
+#else
+    static constexpr int bucket_min_threads = 1;
+#endif
+
+    // Whether the router takes the bucket for a transpose with num_rows rows,
+    // nnz nonzeros and n_threads threads (n_threads <= 0 runs one worker, as
+    // in the transposes)
+    static bool bucket_preferred(size_t num_rows, size_t nnz, int n_threads)
+    {
+        return num_rows >= bucket_min_rows
+               && nnz < bucket_max_nnz_per_row * num_rows
+               && std::max(n_threads, 1) >= bucket_min_threads;
+    }
+
+    // Whether col_to_row_format_parallel takes the bucket for these columns:
+    // bucket_preferred on their nonzeros, counted up to the cut. num_rows is
+    // the row count itself (> 0), which the router derives first when it is
+    // given as -1; col_end is clamped to the matrix, as there.
+    static bool routes_to_bucket(const Matrix& col_format, int n_threads, size_t col_start,
+                                 size_t col_end, size_t num_rows, bool allow_bucket)
+    {
+        col_end = std::min(col_end, col_format.size());
+        const bool fits_u32 = num_rows <= std::numeric_limits<std::uint32_t>::max()
+                && col_end <= std::numeric_limits<std::uint32_t>::max();
+        // the size and thread gates first, which spares the scan
+        if (!(allow_bucket && fits_u32 && bucket_preferred(num_rows, 0, n_threads)))
+            return false;
+        // O(n_cols) density scan, stopping at the cut; negligible next to
+        // the transpose itself at these sizes
+        const size_t dense_nnz = bucket_max_nnz_per_row * num_rows;
+        size_t nnz = 0;
+        for (size_t i = col_start; i < col_end && nnz < dense_nnz; ++i)
+            nnz += col_format[i].size();
+        return bucket_preferred(num_rows, nnz, n_threads);
+    }
+
+    // Split the columns [col_start, col_start + n_cols) into n_workers
+    // contiguous ranges in ascending order with about equal nonzero counts:
+    // worker w owns [col_start + range[w], col_start + range[w + 1]). Returns
+    // the total nonzero count. One serial pass over the column sizes (about
+    // 4 ms per 6M columns on an M4 Max).
+    static size_t nnz_balanced_ranges(const Matrix& col_format, size_t col_start,
+            size_t n_cols, size_t n_workers, std::vector<size_t>& range)
+    {
+        std::vector<size_t> len_prefix(n_cols + 1, 0);
+        for (size_t i = 0; i < n_cols; ++i)
+            len_prefix[i + 1] = len_prefix[i] + col_format[col_start + i].size();
+        const size_t nnz = len_prefix[n_cols];
+        range.assign(n_workers + 1, n_cols);
+        range[0] = 0;
+        for (size_t w = 1; w < n_workers; ++w)
+            range[w] = static_cast<size_t>(
+                    std::lower_bound(len_prefix.begin(), len_prefix.end(), (nnz * w) / n_workers)
+                    - len_prefix.begin());
+        return nnz;
+    }
+
     // Row-bucket ("radix") scatter transpose -- the third strategy, for inputs
     // where the column scatter's random writes span far more rows than any
     // cache level. Rows are grouped into 32K-row bands; entries are first
@@ -405,19 +468,11 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
 
         // nnz-balanced contiguous column ranges. Contiguity in ascending column
         // order is load-bearing for the sortedness of the output rows.
-        std::vector<size_t> len_prefix(n_cols + 1, 0);
-        for (size_t i = 0; i < n_cols; ++i)
-            len_prefix[i + 1] = len_prefix[i] + col_format[col_start + i].size();
-        const size_t nnz = len_prefix[n_cols];
+        std::vector<size_t> range;
+        const size_t nnz = nnz_balanced_ranges(col_format, col_start, n_cols, n_workers, range);
         if (nnz == 0) {
             return row_format;
         }
-        std::vector<size_t> range(n_workers + 1, n_cols);
-        range[0] = 0;
-        for (size_t w = 1; w < n_workers; ++w)
-            range[w] = static_cast<size_t>(
-                    std::lower_bound(len_prefix.begin(), len_prefix.end(), (nnz * w) / n_workers)
-                    - len_prefix.begin());
 
         // Pass 1: per-(worker, bucket) entry counts
         std::vector<std::vector<size_t>> wb_count(n_workers);
@@ -537,41 +592,46 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
             return {};
         }
 
-        // Routing. Default: the bucket transpose whenever the output rows span
-        // far more memory than any cache AND the rows are sparse. Calibrated
-        // on two architectures with benchmarks/bench_transpose.cpp (V and U
-        // matrices of real hom/coh reductions; lower-star, Cech-Delaunay,
-        // VR): on 16-core Apple Silicon the bucket wins sparse-row inputs
-        // 1.5-3.5x and is the only variant that scales monotonically past 8
-        // threads; on a 20c/40t Xeon Gold 6230 it wins them 2.4-3.2x and
-        // plateaus flat while col/row regress up to 2.7x at 40 threads
-        // (their per-worker count arrays are O(n_threads * num_rows); the
-        // bucket's band counters are thread-independent). DENSE rows invert
-        // the preference on BOTH machines: at nnz/row ~ 70-90 (VR homology V
-        // and top-dim U) the column scatter's row cursors get enough reuse
-        // to stay cache-resident and beat the bucket's extra materialization
-        // pass 1.8-3x, while every bucket-winning case measured at
-        // nnz/row <= 4.7 -- the threshold of 16 sits in the geometric middle
-        // of that gap. Below the size threshold the transpose is milliseconds
-        // either way and the (side,dim)-routed scatters keep their measured
-        // preference.
-        const bool fits_u32 =
-                static_cast<size_t>(num_rows) <= std::numeric_limits<std::uint32_t>::max()
-                && col_end <= std::numeric_limits<std::uint32_t>::max();
-        bool use_bucket = allow_bucket && fits_u32
-                          && static_cast<size_t>(num_rows)
-                                  >= (size_t(1) << 20);
-        if (use_bucket) {
-            // O(n_cols) density scan with early exit; negligible next to the
-            // transpose itself at these sizes
-            const size_t dense_nnz = size_t(16) * static_cast<size_t>(num_rows);
-            size_t nnz = 0;
-            for (size_t i = col_start; i < col_end && nnz < dense_nnz; ++i)
-                nnz += col_format[i].size();
-            use_bucket = nnz < dense_nnz;
-        }
-
-        if (use_bucket)
+        // Routing (routes_to_bucket): the bucket transpose when the output rows
+        // span far more memory than any cache (num_rows >= 2^20) and nnz/row
+        // < 47; otherwise the column scatter, or the row scatter when the
+        // caller prefers it. Denser rows favour the scatters where the nonzeros
+        // crowd into few rows (VR: half of them in 0.01-0.03% of the rows),
+        // whose write cursors then stay cache-resident. On Apple Silicon one
+        // thread always takes the column scatter. Memory: the bucket's
+        // transient buffer takes 8 bytes per nonzero, the scatters' counters 8
+        // * n_threads bytes per row, and the row scatter's cursors 8 more (at
+        // 22 nnz/row and 8 threads the bucket needs 2.75x as much as the
+        // column scatter).
+        //
+        // Calibrated with benchmarks/bench_transpose.cpp (mode all, threads
+        // 1-16, every timed run after an untimed one of the same strategy) on
+        // the inputs of its density list -- V, U, V^T, R, D of lower-star 2D/3D
+        // grids and VR 2-skeleta, 1.1-6.3M rows, 1.6-102 nnz/row; the noisy
+        // inputs differ between the two machines' standard libraries -- on an
+        // M4 Max (12P+4E cores) and a 20c/40t Xeon Gold 6230 (CPUs 0-15), both
+        // scatters split by nonzeros. With 2-16 threads, the cut of 47 loses
+        // 1.5-5.4% against perfect routing on the M4 and 2.4-7.5% on the Xeon
+        // (a cut of 59: 3.6-6.8% and 0.6-8.8%). It lies between the U of a
+        // parallel grid reduction (36-42 nnz/row in these runs, 27-45 across
+        // runs, as that reduction is nondeterministic; bucket 1.35-1.63x
+        // faster at 8 threads) and a Bron-Kerbosch VR U (52.2, bucket 2.2-2.8x
+        // slower at 8 threads). No density cut separates the rest: at 8
+        // threads the bucket is 1.5-2.1x slower on a 3D grid V^T block at
+        // 11.4 nnz/row, and the scatter 24-57% slower on grid V and U with
+        // smooth values (54-55 nnz/row). With one thread the machines
+        // disagree: on the M4 the column scatter beat the bucket on all 35
+        // matrices (by 1.00-2.42x, median 1.35x; under every timing protocol
+        // tried), where the cut would lose 17.3%; on the Xeon the bucket won
+        // on 26 of 35 (by up to 1.52x), where the column scatter would lose
+        // 20.0% and the cut loses 1.7%. The scatters' counters grow with the
+        // thread count: they regressed up to 2.7x at 40 threads on the Xeon
+        // (measured before the balanced split) while the bucket stayed flat,
+        // and the cut is calibrated up to 16 threads. Below the size
+        // threshold the transpose is milliseconds either way and the
+        // (side,dim)-routed scatters keep their measured preference.
+        if (routes_to_bucket(col_format, n_threads, col_start, col_end,
+                             static_cast<size_t>(num_rows), allow_bucket))
             return col_to_row_format_bucket(col_format, n_threads, col_start, col_end, num_rows);
 
         Matrix row_format(static_cast<size_t>(num_rows));
@@ -594,10 +654,18 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
         // was a GB-scale memset at high thread counts on multi-M-row inputs)
         std::vector<std::vector<size_t>> per_thread_positions(n_workers);
 
-        auto worker_range = [n_cols, n_workers, col_start](size_t tid) {
-            const size_t begin = col_start + (tid * n_cols) / n_workers;
-            const size_t end = col_start + ((tid + 1) * n_cols) / n_workers;
-            return std::pair<size_t, size_t>(begin, end);
+        // Count and column-scatter ranges: contiguous and ascending (which keeps
+        // the output rows sorted), split by nonzeros like the bucket's. An
+        // equal-column split gave one of 16 workers up to 5.6x the mean load
+        // on lower-star V, U and V^T, and ran the column scatter 1.3-1.7x
+        // slower at 4-16 threads on the V of a 2D 1024^2 grid and a V^T block
+        // of a 3D 50^3 grid.
+        std::vector<size_t> range{0, n_cols};
+        if (n_workers > 1)
+            nnz_balanced_ranges(col_format, col_start, n_cols, n_workers, range);
+
+        auto worker_range = [&range, col_start](size_t tid) {
+            return std::pair<size_t, size_t>(col_start + range[tid], col_start + range[tid + 1]);
         };
 
         std::vector<std::thread> workers;
@@ -666,11 +734,19 @@ struct SimpleSparseMatrixTraits<Int_, 2> {
         // crossover across filtration/dim/side (characterized on LS/alpha/VR, dims
         // 0/1/2 -- e.g. VR hom-V^T at collen 47 wants column while LS coh at collen
         // 33 wants row, and dim-2 inverts per filtration), so the caller decides.
-        const bool dense = prefer_row_scatter;
+        // With one worker the row scatter is the column scatter plus a binary
+        // search per column, so the column scatter runs.
+        const bool dense = prefer_row_scatter && n_workers > 1;
         if (dense) {
+            // Row ranges split by entries (the row sizes are final here). An
+            // equal-row split gave one of 16 workers 1.7-15x the mean entries
+            // on the calibration matrices, and ran the cohomology V^T dim-1
+            // transpose of a 2D 1024^2 grid 1.2-1.5x slower at 4-16 threads.
+            std::vector<size_t> row_range;
+            nnz_balanced_ranges(row_format, 0, static_cast<size_t>(num_rows), n_workers, row_range);
             for (size_t wid = 0; wid < n_workers; ++wid) {
-                const size_t r_begin = (wid * static_cast<size_t>(num_rows)) / n_workers;
-                const size_t r_end = ((wid + 1) * static_cast<size_t>(num_rows)) / n_workers;
+                const size_t r_begin = row_range[wid];
+                const size_t r_end = row_range[wid + 1];
                 workers.emplace_back(
                     [&col_format, &row_format, col_start, col_end, r_begin, r_end]() {
                         if (r_begin >= r_end)

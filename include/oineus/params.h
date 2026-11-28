@@ -38,7 +38,8 @@ namespace oineus {
 
     // Column-to-row sparse-matrix transpose used to build row-incidence
     // indices. Auto retains the calibrated production router. The explicit
-    // strategies are useful for controlled experiments.
+    // strategies are useful for controlled experiments; with one thread,
+    // ParallelRow runs the column scatter (the same output).
     enum class MatrixTransposeStrategy {
         Auto = 0,
         Serial = 1,
