@@ -57,8 +57,29 @@ def test_compute_partial_u_rows_accepts_after_explicit_restore_elz():
     dcmp.reduce(rp)
     dcmp.restore_elz(n_threads=1)
 
-    # Pick a row that actually belongs to dim 1 (an edge) to avoid
-    # the dim-mismatch hang in the row solver.
+    # Pick a row that actually belongs to dim 1 (an edge): the row
+    # solve of a row of another dimension can fail.
     row = int(dcmp.dim_first[1])
     dcmp.compute_partial_u_rows(under_fil, rows=[row], bounds=[1.0e9],
                                 dim=1, cmp="above", n_threads=1)
+
+
+@pytest.mark.parametrize("n_threads", [1, 4])
+def test_compute_partial_u_rows_raises_from_its_worker_threads(n_threads):
+    # The row solve of a row of another dimension throws inside a worker
+    # thread, which used to terminate the process. The vertex rows after it
+    # keep the other workers busy when it throws.
+    fil = oin.freudenthal_filtration(np.random.default_rng(1).random((6, 6)))
+    dcmp = oin.Decomposition(fil, dualize=False)
+    rp = oin.ReductionParams()
+    rp.compute_v = True
+    rp.use_clearing = False
+    rp.n_threads = 1
+    dcmp.reduce(rp)
+    edge = int(dcmp.dim_first[1])
+    rows = [edge] + list(range(int(dcmp.dim_first[0]), int(dcmp.dim_last[0]) + 1))
+    with pytest.raises(RuntimeError, match="is empty"):
+        dcmp.compute_partial_u_rows(fil, rows=rows, bounds=[1.0e9] * len(rows),
+                                    dim=0, cmp="above", n_threads=n_threads)
+    dcmp.compute_partial_u_rows(fil, rows=[edge], bounds=[1.0e9],
+                                dim=1, cmp="above", n_threads=n_threads)

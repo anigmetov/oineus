@@ -672,6 +672,208 @@ def test_interrupted_restore_elz_leaves_valid_factors(col_repr):
     assert dcmp.u_data_t == [[j] for j in range(n)]
 
 
+def test_restore_elz_restores_every_column_of_a_raw_matrix():
+    # A raw matrix is a single block: the default range (all dimensions) read
+    # past the end of the block list instead of starting at column 0. Release
+    # builds happened to read 0 there, so only a sanitizer build sees the bug.
+    n = 40
+    for col_repr in ALL_REPRS:
+        dcmp = staircase_decomposition(n, 3, col_repr)
+        assert dcmp.n_elz_violators_in_dim(0, 1) > 0
+        dcmp.restore_elz()
+        assert dcmp.r_data == [list(range(i + 1)) for i in range(n)]
+        assert dcmp.v_data == [[j] for j in range(n)]
+        assert dcmp.u_data_t == [[j] for j in range(n)]
+
+
+def raw_columns(n_rows, n_cols, seed):
+    rng = np.random.default_rng(seed)
+    return [sorted(rng.choice(n_rows, size=rng.integers(0, min(n_rows, 4) + 1), replace=False).tolist())
+            for _ in range(n_cols)]
+
+
+def raw_reduction(cols, n_rows, n_threads, compute_v, col_repr=oin.ColumnRepr.BitTree, restore=False):
+    """Default params otherwise; small chunks so that several workers run."""
+    dcmp = oin.Decomposition(cols, n_rows)
+    params = oin.ReductionParams()
+    params.n_threads = n_threads
+    params.compute_v = compute_v
+    params.advanced.col_repr = col_repr
+    params.advanced.chunk_size = 16
+    if restore:
+        params.advanced.dims_to_restore_elz = [0]
+    dcmp.reduce(params)
+    return dcmp
+
+
+@pytest.mark.parametrize("compute_v", [False, True])
+@pytest.mark.parametrize("n_threads", [1, 4])
+@pytest.mark.parametrize("col_repr", ALL_REPRS)
+@pytest.mark.parametrize("shape", [(3, 200), (200, 60)])
+def test_reduction_of_a_non_square_raw_matrix(shape, col_repr, n_threads, compute_v):
+    # More columns than rows: V indices exceed the row count, which sized the
+    # working V column, and clearing (on by default) and the parallel copy of
+    # the pivots read past the pivots. More rows than columns: the parallel
+    # copy truncated the pivots, and the restore inside the parallel reduction
+    # sized its R working column by the columns. The factors must be the
+    # serial exact ones (with V) or have their pairing (without).
+    n_rows, n_cols = shape
+    cols = raw_columns(n_rows, n_cols, 4)
+    restore = compute_v and n_threads > 1
+    dcmp = raw_reduction(cols, n_rows, n_threads, compute_v, col_repr, restore)
+    exact = oin.Decomposition(cols, n_rows)
+    exact.reduce(exact_params(col_repr))
+    if compute_v:
+        assert dcmp.r_data == exact.r_data
+        assert dcmp.v_data == exact.v_data
+    else:
+        assert pairing(dcmp.r_data) == pairing(exact.r_data)
+
+
+@pytest.mark.parametrize("n_threads", [1, 4])
+@pytest.mark.parametrize("shape", [(3, 200), (200, 60)])
+def test_u_of_a_non_square_raw_matrix(shape, n_threads):
+    # the column-form U solve holds rows of D, which can exceed the columns,
+    # and reads the pivots, which the parallel reduction copied by column.
+    # It presumes that V has no entry off the diagonal in the row of a zero
+    # column of R, as the left-to-right reduction and the ELZ restoration
+    # give; a parallel reduction without restoration may not, depending on
+    # the interleaving.
+    n_rows, n_cols = shape
+    cols = raw_columns(n_rows, n_cols, 5)
+    dcmp = raw_reduction(cols, n_rows, n_threads, compute_v=True, restore=n_threads > 1)
+    dcmp.compute_u_from_v()
+    assert dcmp.u_data_t == inverse_rows(dcmp.v_data)
+
+
+@pytest.mark.parametrize("n_threads", [1, 4])
+def test_u_solve_reports_an_error_in_a_worker(n_threads):
+    # an exception escaping a worker thread terminated the interpreter; it
+    # must reach the caller and leave U as it was (compute_u_from_v_1 solves
+    # from V alone and has no such error to provoke)
+    fil = oin.freudenthal_filtration(np.random.default_rng(3).random((12, 12)), max_dim=2)
+    dcmp = oin.Decomposition(fil, False)
+    dcmp.reduce(exact_params())
+    dcmp.compute_u_from_v()
+    u_before = dcmp.u_data_t
+    r = dcmp.r_data
+    # a positive edge: its D reduces to zero by earlier columns, so a nonzero
+    # R there leaves the solve without a diagonal entry
+    c = next(i for i in range(dcmp.dim_first[1], dcmp.dim_last[1] + 1) if not r[i])
+    r[c] = [0]
+    dcmp.r_data = r
+    with pytest.raises(RuntimeError, match="diagonal problem"):
+        dcmp.compute_u_from_v(n_threads=n_threads)
+    assert dcmp.u_data_t == u_before
+
+
+@pytest.mark.parametrize("n_threads", [1, 4])
+def test_reduction_of_a_raw_matrix_does_not_clear(n_threads):
+    # Clearing presumes a filtration boundary matrix; on this raw matrix it
+    # cleared column 1 and broke R = D V
+    dcmp = oin.Decomposition([[1], [0, 1]], 2)
+    params = oin.ReductionParams()
+    params.n_threads = n_threads
+    params.compute_v = True
+    dcmp.reduce(params)
+    assert dcmp.is_reduced_consistent()
+    assert dcmp.r_data == [[1], [0]]
+    assert dcmp.v_data == [[0], [0, 1]]
+
+
+def test_warm_start_of_a_raw_matrix_does_not_clear():
+    # the warm starts clear by default; on this raw matrix they cleared
+    # column 1 and broke R = D V
+    dcmp = oin.Decomposition([[1], [0, 1]], 2)
+    dcmp.reduce(exact_params())
+    dcmp.update_with_permutation([0, 1], oin.DecompositionManipStats(), oin.ReductionParams())
+    assert dcmp.is_reduced_consistent()
+    assert dcmp.r_data == [[1], [0]]
+    assert dcmp.v_data == [[0], [0, 1]]
+
+
+MANIPULATIONS = {
+    "make_dynamic": lambda d, n: d.make_dynamic(),
+    "transpose": lambda d, n: d.transpose(0),
+    "transpose_to": lambda d, n: d.transpose_to(list(range(n))),
+    "move": lambda d, n: d.move(0, 1),
+    "apply_move_schedule": lambda d, n: d.apply_move_schedule(list(range(n))),
+    "update_with_permutation": lambda d, n: d.update_with_permutation(list(range(n))),
+    "update_with_edits": lambda d, n: d.update_with_edits(list(range(n)), d.d_data, [0], [n - 1]),
+    "remove_simplices": lambda d, n: d.remove_simplices([n - 1]),
+}
+
+
+@pytest.mark.parametrize("method", sorted(MANIPULATIONS))
+@pytest.mark.parametrize("shape", [(3, 200), (200, 60)])
+def test_manipulations_reject_a_non_square_matrix(shape, method):
+    # Manipulations reorder cells and SiRUP removes them; cells index both
+    # the rows and the columns, so on these matrices the rows overran R, V,
+    # D or SiRUP's removal marks (a crash, an endless loop, or R != D V)
+    n_rows, n_cols = shape
+    dcmp = raw_reduction(raw_columns(n_rows, n_cols, 6), n_rows, 1, compute_v=True)
+    r_before, v_before = dcmp.r_data, dcmp.v_data
+    with pytest.raises(RuntimeError, match="square boundary matrix"):
+        MANIPULATIONS[method](dcmp, n_cols)
+    assert dcmp.r_data == r_before
+    assert dcmp.v_data == v_before
+    assert not dcmp.is_dynamic()
+
+
+def test_parallel_reduction_of_a_boundary_matrix_in_one_block():
+    # a filtration boundary matrix given as a raw matrix is one block; the
+    # parallel reduction cleared within it and filled V from pivot columns
+    # that were not reduced yet ("V column is not 1-diag" in nearly every run)
+    fil = oin.freudenthal_filtration(np.random.default_rng(8).random((24, 24)), max_dim=2)
+    n = fil.size()
+    serial = oin.Decomposition(fil.boundary_matrix(), n)
+    serial.reduce(exact_params())
+    dcmp = oin.Decomposition(fil.boundary_matrix(), n)
+    params = oin.ReductionParams()
+    params.n_threads = 8
+    params.compute_v = True
+    dcmp.reduce(params)
+    assert dcmp.is_reduced_consistent()
+    assert pairing(dcmp.r_data) == pairing(serial.r_data)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_parallel_kernel_image_cokernel_matches_serial(seed):
+    # kernel/image/cokernel reduce the boundary matrices of K and L as raw
+    # matrices (one block); with the cokernel the reduction of L computes V,
+    # and the parallel reduction cleared within the block ("V column is not
+    # 1-diag"). L is K minus the stars of a random tenth of the edges, so
+    # that all three diagrams have points.
+    K = oin.freudenthal_filtration(np.random.default_rng(seed).random((12, 12)), max_dim=2)
+    edges = [i for i in range(K.size()) if K.cell(i).dim == 1]
+    pick = np.random.default_rng(seed + 100).random(len(edges)) < 0.1
+    L = K.without_cells(K.star_closure([e for e, p in zip(edges, pick) if p]))
+    dgms = []
+    for n_threads in (1, 4):
+        params = oin.KICRParams(kernel=True, image=True, cokernel=True)
+        params.n_threads = n_threads
+        kicr = oin.compute_kernel_image_cokernel_reduction(K, L, params)
+        dgms.append({f: [sorted(map(tuple, np.asarray(getattr(kicr, f + "_diagrams")().in_dimension(q)).tolist()))
+                         for q in range(3)] for f in ("kernel", "image", "cokernel")})
+    assert all(any(dgms[0][f]) for f in dgms[0])
+    assert dgms[0] == dgms[1]
+
+
+@pytest.mark.parametrize("dualize", [False, True])
+def test_parallel_restore_skips_dimensions_above_the_top(dualize):
+    # dims_to_restore_elz may list dimensions the filtration lacks, as in the
+    # serial reduction; the parallel one indexed past the dimension blocks
+    points = np.random.default_rng(7).random((40, 2))
+    fil = oin.vr_filtration(points, max_dim=1, max_diameter=float("inf"))
+    params = parallel_params(clearing=True)
+    params.advanced.dims_to_restore_elz = [0, 1, 2]
+    dcmp, r_exact, v_exact = _reduce_and_capture(fil, dualize, exact_params(), decomp_threads=1)
+    par = oin.Decomposition(fil, dualize)
+    par.reduce(params)
+    assert par.r_data == r_exact
+    assert par.v_data == v_exact
+
+
 def test_restore_elz_rejects_a_held_u_of_the_wrong_size():
     fil, _, _ = filtration_pair("grid", 0)
     dcmp = oin.Decomposition(fil, False)

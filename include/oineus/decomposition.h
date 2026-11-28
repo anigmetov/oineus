@@ -5,8 +5,10 @@
 #include <atomic>
 #include <cassert>
 #include <cstdlib>
+#include <exception>
 #include <functional>
 #include <iostream>
+#include <mutex>
 #include <numeric>
 #include <pthread.h>
 #include <set>
@@ -156,8 +158,9 @@ namespace oineus {
         // Reusable per-thread working column. It is loaded only when the first
         // column addition is needed, and reused so dense representations (Full,
         // BitTree) are sized once instead of being reallocated for every column.
+        // (RV traits size their V half alike, and V indices are column indices)
         typename MatrixTraits::CachedColumn cached_reduced_col;
-        MatrixTraits::reserve(cached_reduced_col, pivots.size());
+        MatrixTraits::reserve(cached_reduced_col, std::max(pivots.size(), static_cast<size_t>(n_cols)));
 
         // Per-thread cache of regenerated apparent (decorated-matrix) columns. Stays
         // empty unless an apparent pivot is actually used as a left-reducer (homology);
@@ -1713,6 +1716,22 @@ namespace oineus {
 
         size_t n_dims() const { return dim_first.size(); }
 
+        // Clearing presumes a filtration boundary matrix in dimension blocks:
+        // D^2 = 0, rows and columns index the same cells, and a cleared column
+        // takes its V from a pivot column of the block above. A single block
+        // (a raw matrix, or vertices only) has no block above. Left to right,
+        // a column is cleared only when an earlier column has its pivot on or
+        // below the diagonal, which a boundary matrix never has and a raw
+        // matrix may, and the replacement is then wrong; with more columns
+        // than rows clearing reads past the pivots. The parallel reduction
+        // clears within the block and fills V from pivot columns that may
+        // still be unreduced. reduce() and the warm starts reduce such
+        // decompositions without clearing.
+        bool clearing_applies_() const { return n_dims() > 1; }
+
+        // working columns of a manipulation hold rows of R and columns of V
+        size_t scratch_size_() const { return std::max(n_rows, size()); }
+
         // convert geometric dim into index in _dim_first/last vectors (same
         // for homology, reversed for cohomology)
         // internally use _dim to index, accept dim as parameter
@@ -1934,7 +1953,7 @@ namespace oineus {
 
         // --- manipulation helpers ---
         // Throw std::runtime_error if a manipulation cannot be applied
-        // (not reduced, no retained D, or no V).
+        // (not reduced, no retained D, no V, or a non-square matrix).
         void check_manip_preconditions_(const char* who) const;
         void check_move_preconditions_(const char* who, MoveKernel kernel) const
         {
@@ -2135,7 +2154,7 @@ namespace oineus {
         IntSparseColumn compute_u_column(size_t col_idx) const
         {
             BitTreeColumn<Int_> residual;
-            residual.reserve(n_cols_total());
+            residual.reserve(scratch_size_());   // holds rows of D and R
             return compute_u_column(col_idx, residual);
         }
         void compute_u_from_v(dim_type dim, size_t n_threads=1, bool verbose=false);
@@ -2522,8 +2541,9 @@ namespace oineus {
         if (_dim < n_dims() and _dim >= 0)
             return _dim_first[_dim];
         // in cohomology the matrix starts with the (zero) top-dimensional
-        // block, so the whole matrix is the range (see range_end_)
-        if (dualize() or n_dims() == 0)
+        // block, so the whole matrix is the range (see range_end_); so it is
+        // for a raw matrix (a single block)
+        if (dualize() or n_dims() <= 1)
             return 0;
         // in homology, boundary of vertices is empty, we should start from dim 1
         return _dim_first[1];
@@ -2614,7 +2634,7 @@ namespace oineus {
                 using RTraits = typename decltype(tag)::type;
                 // one pair of working columns for the whole pass; V indices are
                 // below v_data.size(), R indices below n_rows
-                detail::ManipulationScratch<RTraits> scratch(std::max(n_rows, v_data.size()));
+                detail::ManipulationScratch<RTraits> scratch(scratch_size_());
                 std::vector<Int> kept_v;
                 std::vector<Int> undone;
                 MatrixData* u_data_t_ptr = has_matrix_u() ? &u_data_t : nullptr;
@@ -2647,7 +2667,7 @@ namespace oineus {
     }
 
     template<class Int>
-    void VRUDecomposition<Int>::reduce(const ReductionParams& params)
+    void VRUDecomposition<Int>::reduce(const ReductionParams& params_in)
     {
         CALI_CXX_MARK_FUNCTION;
 
@@ -2656,6 +2676,10 @@ namespace oineus {
                     "reduce: tombstoned decompositions are benchmark-only");
         invalidate_dynamic_();   // R, V are rebuilt; any row index is now stale
         timings_.reset();
+
+        ReductionParams params = params_in;
+        if (not clearing_applies_())
+            params.use_clearing = false;
 
         // Record the working-column repr so a later compute_u_* uses the same
         // residual data structure (not a hardcoded BitTree).
@@ -2759,8 +2783,8 @@ namespace oineus {
         typename MatrixTraits::CachedColumn cached_r_col;
         typename MatrixTraits::CachedColumn cached_v_col;
         MatrixTraits::reserve(cached_r_col, n_rows);
-        if (params.compute_v)
-            MatrixTraits::reserve(cached_v_col, n_rows);
+        if (params.compute_v)   // V indices are column indices
+            MatrixTraits::reserve(cached_v_col, size());
 
         for(int dim = _dim_first.size() - 1; dim >= 0; --dim) {
             for(Int i = _dim_first[dim]; i <= _dim_last[dim]; ++i) {
@@ -2884,6 +2908,13 @@ namespace oineus {
                     "Decomposition(fil) + reduce(params) path to use decomposition manipulation.");
         if (not has_matrix_v())
             throw std::runtime_error(std::string(who) + ": V matrix is required (reduce with compute_v = true)");
+        // A manipulation reorders cells, which index both the rows and the
+        // columns; on a non-square matrix the relabeled rows overrun R, V or D.
+        if (n_rows != r_data.size())
+            throw std::runtime_error(std::string(who) + ": manipulations need a square boundary "
+                    "matrix (rows and columns index the same cells), but it has "
+                    + std::to_string(n_rows) + " rows and " + std::to_string(r_data.size())
+                    + " columns");
     }
 
     template<class Int>
@@ -2953,7 +2984,7 @@ namespace oineus {
         double elapsed_column_additions = 0.0;
         dispatch_r_traits_(col_repr_, [&](auto tag) {
             using RTraits = typename decltype(tag)::type;
-            detail::ManipulationScratch<RTraits> scratch(n_rows);
+            detail::ManipulationScratch<RTraits> scratch(scratch_size_());
             reduce_column_with_pivots_<RTraits>(red, mir, col, pivots,
                                                 scratch.r_work, scratch.v_work,
                                                 n_add_red, n_add_mir,
@@ -3324,7 +3355,7 @@ namespace oineus {
         }
         dispatch_r_traits_(column_repr, [&](auto tag) {
             using RTraits = typename decltype(tag)::type;
-            detail::ManipulationScratch<RTraits> scratch(n_rows);
+            detail::ManipulationScratch<RTraits> scratch(scratch_size_());
             transpose_impl_<RTraits>(i, stats.vineyards, params.n_threads,
                                      params.vineyards.transpose_strategy,
                                      scratch);
@@ -3537,7 +3568,7 @@ namespace oineus {
         try {
             dispatch_r_traits_(column_repr, [&](auto tag) {
                 using RTraits = typename decltype(tag)::type;
-                detail::ManipulationScratch<RTraits> scratch(n_rows);
+                detail::ManipulationScratch<RTraits> scratch(scratch_size_());
                 for (size_t q = 1; q < n; ++q) {
                     if (q % 4096 == 0 && oineus::interrupted())
                         throw oineus::interrupted_exception{};
@@ -3596,7 +3627,7 @@ namespace oineus {
         if (i != j) {
             dispatch_r_traits_(column_repr, [&](auto tag) {
                 using RTraits = typename decltype(tag)::type;
-                detail::ManipulationScratch<RTraits> scratch(n_rows);
+                detail::ManipulationScratch<RTraits> scratch(scratch_size_());
                 move_right_impl_<RTraits>(
                         i, j, stats.move_schedules, params.n_threads,
                         params.move_schedules, scratch);
@@ -3858,7 +3889,7 @@ namespace oineus {
         if (i != j) {
             dispatch_r_traits_(column_repr, [&](auto tag) {
                 using RTraits = typename decltype(tag)::type;
-                detail::ManipulationScratch<RTraits> scratch(n_rows);
+                detail::ManipulationScratch<RTraits> scratch(scratch_size_());
                 move_left_impl_<RTraits>(
                         i, j, stats.move_schedules, params.n_threads,
                         params.move_schedules, scratch);
@@ -4163,7 +4194,7 @@ namespace oineus {
         if (i != j) {
             dispatch_r_traits_(column_repr, [&](auto tag) {
                 using RTraits = typename decltype(tag)::type;
-                detail::ManipulationScratch<RTraits> scratch(n_rows);
+                detail::ManipulationScratch<RTraits> scratch(scratch_size_());
                 move_impl_<RTraits>(
                         i, j, stats.move_schedules, params.n_threads,
                         params.move_schedules, scratch);
@@ -4301,7 +4332,7 @@ namespace oineus {
         try {
         dispatch_r_traits_(column_repr, [&](auto tag) {
             using RTraits = typename decltype(tag)::type;
-            detail::ManipulationScratch<RTraits> scratch(n_rows);
+            detail::ManipulationScratch<RTraits> scratch(scratch_size_());
             if (params.move_schedules.strategy
                 == MoveScheduleStrategy::AscendingTarget) {
                 Timer strategy_timer;
@@ -4589,7 +4620,9 @@ namespace oineus {
                     "enable params.warm_starts.ensure_v_triangular or disable "
                     "params.warm_starts.use_clearing");
 
-        if (not use_clearing or _dim_first.empty()) {
+        // A single block is reduced without clearing (see clearing_applies_);
+        // the request still requires a triangular V, as checked above.
+        if (not use_clearing or not clearing_applies_()) {
             for (size_t c = 0; c < n; ++c)
                 reduce_column_with_pivots_<RTraits>(
                         r_data, v_data, c, _pivots, scratch.r_work,
@@ -4633,7 +4666,7 @@ namespace oineus {
         }
         dispatch_r_traits_(column_repr, [&](auto tag) {
             using RTraits = typename decltype(tag)::type;
-            detail::ManipulationScratch<RTraits> scratch(n_rows);
+            detail::ManipulationScratch<RTraits> scratch(scratch_size_());
             update_with_permutation_impl_<RTraits>(
                     new_to_old, params.warm_starts.use_clearing,
                     params.warm_starts.ensure_v_triangular, stats.warm_starts,
@@ -4655,7 +4688,7 @@ namespace oineus {
     {
         dispatch_r_traits_(column_repr, [&](auto tag) {
             using RTraits = typename decltype(tag)::type;
-            detail::ManipulationScratch<RTraits> scratch(n_rows);
+            detail::ManipulationScratch<RTraits> scratch(scratch_size_());
             update_with_permutation_impl_<RTraits>(new_to_old, use_clearing,
                                                    ensure_V_triangular, stats,
                                                    scratch);
@@ -5003,6 +5036,13 @@ namespace oineus {
             throw std::runtime_error(
                     "remove_simplices: cohomology (dualize) is not supported "
                     "(the paper does not adapt removal to cohomology)");
+        // A removed cell drops its row and its column; on a non-square matrix
+        // the removed rows overrun the removal marks or the row index of V.
+        if (n_rows != r_data.size())
+            throw std::runtime_error("remove_simplices: SiRUP needs a square boundary matrix "
+                    "(rows and columns index the same cells), but it has "
+                    + std::to_string(n_rows) + " rows and " + std::to_string(r_data.size())
+                    + " columns");
 
         const size_t n_old = r_data.size();
 
@@ -5084,7 +5124,7 @@ namespace oineus {
 
         dispatch_r_traits_(column_repr, [&](auto tag) {
             using RTraits = typename decltype(tag)::type;
-            detail::ManipulationScratch<RTraits> scratch(n_rows);
+            detail::ManipulationScratch<RTraits> scratch(scratch_size_());
             for (size_t j: L) {
                 // A = { i : V[j,i] != 0, i != j }, increasing. Columns removed
                 // at earlier (larger) indices have already been cleared and
@@ -5816,11 +5856,12 @@ namespace oineus {
         {
             Timer timer_copy_pivots;
             tf::Taskflow taskflow_copy_pivots;
+            // pivots are indexed by row, as in the serial reduction
             _pivots.clear();
-            _pivots.resize(n_cols);
-            taskflow_copy_pivots.for_each_index((size_t)0, n_cols, (size_t)1,
-                    [this, &pivots](size_t col_idx) {
-                        _pivots[col_idx] = pivots[col_idx].load(std::memory_order_relaxed);
+            _pivots.resize(pivots.size());
+            taskflow_copy_pivots.for_each_index((size_t)0, pivots.size(), (size_t)1,
+                    [this, &pivots](size_t row_idx) {
+                        _pivots[row_idx] = pivots[row_idx].load(std::memory_order_relaxed);
                     });
             executor.run(taskflow_copy_pivots).get();
             timings_.copy_pivots = timer_copy_pivots.elapsed();
@@ -6115,6 +6156,8 @@ namespace oineus {
                 // ELZ restore over the requested dims (others stay unrestored but
                 // still have valid Bauer-filled V columns).
                 for(dim_type dim: params.advanced.dims_to_restore_elz) {
+                    if (dim >= static_cast<dim_type>(_dim_first.size()))
+                        continue;   // as in the serial reduction
                     // Dedicated parallel restore: each worker owns one reusable
                     // (v_work, r_work) cached-column pair (the col_repr-chosen
                     // representation) and reuses it across its contiguous column
@@ -6145,7 +6188,7 @@ namespace oineus {
                                 typename RVTraits::ComponentCachedColumn
                                         v_work, r_work;
                                 RTraits::reserve(v_work, n_cols);
-                                RTraits::reserve(r_work, n_cols);
+                                RTraits::reserve(r_work, n_rows);
                                 SparseColumn<Int> kept_v;   // survivor scratch, reused across columns
                                 for (size_t col_idx = begin; col_idx < end; ++col_idx)
                                     restore_elz_column_parallel_repr<RVTraits>(
@@ -6276,11 +6319,12 @@ namespace oineus {
         {
             Timer timer_copy_pivots;
             tf::Taskflow taskflow_copy_pivots;
+            // pivots are indexed by row, as in the serial reduction
             _pivots.clear();
-            _pivots.resize(n_cols);
-            taskflow_copy_pivots.for_each_index((size_t)0, n_cols, (size_t)1,
-                    [this, &pivots](size_t col_idx) {
-                        _pivots[col_idx] = pivots[col_idx].load(std::memory_order_relaxed);
+            _pivots.resize(pivots.size());
+            taskflow_copy_pivots.for_each_index((size_t)0, pivots.size(), (size_t)1,
+                    [this, &pivots](size_t row_idx) {
+                        _pivots[row_idx] = pivots[row_idx].load(std::memory_order_relaxed);
                     });
             executor.run(taskflow_copy_pivots).get();
             timings_.copy_pivots = timer_copy_pivots.elapsed();
@@ -6904,24 +6948,38 @@ namespace oineus {
         std::atomic<size_t> next_free_column(col_start);
         std::vector<std::thread> workers;
         workers.reserve(n_threads);
+        std::exception_ptr worker_error;
+        std::mutex worker_error_mutex;
 
         for(size_t tid = 0; tid < n_threads; ++tid) {
-            workers.emplace_back([this, &u_data, &next_free_column, col_end]() {
-                typename RTraits::CachedColumn residual;
-                RTraits::reserve(
-                        residual,
-                        v_data.size()); // V column indices < v_data.size()
-                while(true) {
-                    const size_t col_idx = next_free_column.fetch_add(1, std::memory_order_relaxed);
-                    if (col_idx >= col_end)
-                        break;
-                    u_data[col_idx] = compute_u_column_1(col_idx, residual);
+            workers.emplace_back([this, &u_data, &next_free_column, col_end,
+                                  &worker_error, &worker_error_mutex]() {
+                // as in compute_partial_u_rows: keep the first exception for
+                // the joining thread and stop the others
+                try {
+                    typename RTraits::CachedColumn residual;
+                    RTraits::reserve(
+                            residual,
+                            v_data.size()); // V column indices < v_data.size()
+                    while(true) {
+                        const size_t col_idx = next_free_column.fetch_add(1, std::memory_order_relaxed);
+                        if (col_idx >= col_end)
+                            break;
+                        u_data[col_idx] = compute_u_column_1(col_idx, residual);
+                    }
+                } catch (...) {
+                    next_free_column.store(col_end, std::memory_order_relaxed);
+                    std::lock_guard<std::mutex> lock(worker_error_mutex);
+                    if (not worker_error)
+                        worker_error = std::current_exception();
                 }
             });
         }
 
         for(auto& worker: workers)
             worker.join();
+        if (worker_error)
+            std::rethrow_exception(worker_error);
 
         u_timings_.col_solve = timer.elapsed_reset();
 
@@ -6977,24 +7035,36 @@ namespace oineus {
         std::atomic<size_t> next_free_column(col_start);
         std::vector<std::thread> workers;
         workers.reserve(n_threads);
+        std::exception_ptr worker_error;
+        std::mutex worker_error_mutex;
 
         for(size_t tid = 0; tid < n_threads; ++tid) {
-            workers.emplace_back([this, &u_data, &next_free_column, col_end]() {
-                typename RTraits::CachedColumn residual;
-                RTraits::reserve(
-                        residual,
-                        r_data.size()); // max row index < r_data.size()
-                while(true) {
-                    const size_t col_idx = next_free_column.fetch_add(1, std::memory_order_relaxed);
-                    if (col_idx >= col_end)
-                        break;
-                    u_data[col_idx] = compute_u_column(col_idx, residual);
+            workers.emplace_back([this, &u_data, &next_free_column, col_end,
+                                  &worker_error, &worker_error_mutex]() {
+                // as in compute_partial_u_rows: keep the first exception for
+                // the joining thread and stop the others
+                try {
+                    typename RTraits::CachedColumn residual;
+                    RTraits::reserve(residual, scratch_size_());   // holds rows of D and R
+                    while(true) {
+                        const size_t col_idx = next_free_column.fetch_add(1, std::memory_order_relaxed);
+                        if (col_idx >= col_end)
+                            break;
+                        u_data[col_idx] = compute_u_column(col_idx, residual);
+                    }
+                } catch (...) {
+                    next_free_column.store(col_end, std::memory_order_relaxed);
+                    std::lock_guard<std::mutex> lock(worker_error_mutex);
+                    if (not worker_error)
+                        worker_error = std::current_exception();
                 }
             });
         }
 
         for(auto& worker: workers)
             worker.join();
+        if (worker_error)
+            std::rethrow_exception(worker_error);
 
         u_timings_.col_solve = timer.elapsed_reset();
 
@@ -7195,23 +7265,36 @@ namespace oineus {
         std::atomic<size_t> next_free(0);
         std::vector<std::thread> workers;
         workers.reserve(n_threads);
+        std::exception_ptr worker_error;
+        std::mutex worker_error_mutex;
 
         for (size_t tid = 0; tid < n_threads; ++tid) {
             workers.emplace_back([this, &rows, &bounds, &vt_data, nc,
-                                  &next_free, &value_at, &cmp_op]() {
-                typename RTraits::CachedColumn residual;
-                RTraits::reserve(
-                        residual, nc); // V^T column indices < nc
-                while (true) {
-                    const size_t i = next_free.fetch_add(1, std::memory_order_relaxed);
-                    if (i >= rows.size()) break;
-                    u_data_t[rows[i]] = compute_u_row_bounded(
-                            rows[i], vt_data, bounds[i], value_at, cmp_op, residual);
+                                  &next_free, &value_at, &cmp_op, &worker_error, &worker_error_mutex]() {
+                // an exception escaping a std::thread terminates the process:
+                // keep the first one for the joining thread and stop the others
+                try {
+                    typename RTraits::CachedColumn residual;
+                    RTraits::reserve(
+                            residual, nc); // V^T column indices < nc
+                    while (true) {
+                        const size_t i = next_free.fetch_add(1, std::memory_order_relaxed);
+                        if (i >= rows.size()) break;
+                        u_data_t[rows[i]] = compute_u_row_bounded(
+                                rows[i], vt_data, bounds[i], value_at, cmp_op, residual);
+                    }
+                } catch (...) {
+                    next_free.store(rows.size(), std::memory_order_relaxed);
+                    std::lock_guard<std::mutex> lock(worker_error_mutex);
+                    if (not worker_error)
+                        worker_error = std::current_exception();
                 }
             });
         }
 
         for (auto& w : workers) w.join();
+        if (worker_error)
+            std::rethrow_exception(worker_error);
 
         u_timings_.row_solve = timer.elapsed_reset();
 
