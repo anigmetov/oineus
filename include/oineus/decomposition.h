@@ -5556,26 +5556,15 @@ namespace oineus {
         Timer update_timer;
         dispatch_r_traits_(stats.column_repr, [&](auto tag) {
             using RTraits = typename decltype(tag)::type;
-            typename RTraits::CachedColumn work;
+            typename RTraits::CachedColumn r_work;
+            typename RTraits::CachedColumn v_work;
             bool reserved = false;
-            auto add = [&](IntSparseColumn& dst, const IntSparseColumn& src) {
-                if (not reserved) {
-                    RTraits::reserve(work, n);
-                    reserved = true;
-                }
-                RTraits::load_to_cache(dst, work);
-                RTraits::add_to_cached(src, work);
-                RTraits::load_from_cache(work, dst);
-            };
             // Only newly exposed pivots need physical removal now. Interior
             // entries on dead rows are harmless: projection onto live rows
             // commutes with XOR. Rows scheduled later are still live donors.
-            auto project_low = [&](IntSparseColumn& col, size_t i) {
-                while (not col.empty() and static_cast<size_t>(col.back()) <= i
-                       and scheduled.count(static_cast<size_t>(col.back())) != 0) {
-                    col.pop_back();
-                    ++stats.n_lazy_row_erases;
-                }
+            auto dead = [&](Int row, size_t i) {
+                return row >= 0 and static_cast<size_t>(row) <= i
+                        and scheduled.count(static_cast<size_t>(row)) != 0;
             };
             for (size_t i: removed) {
                 Int active = _pivots[i];
@@ -5587,30 +5576,69 @@ namespace oineus {
 
                 ++stats.n_pivot_losses;
                 size_t chain_length = 0;
+                bool cached = false;
+                // Only the active column may be newer in the cache than in the matrix
+                auto flush = [&]() {
+                    if (not cached) return;
+                    RTraits::load_from_cache(r_work, r_data[active]);
+                    if (track_v)
+                        RTraits::load_from_cache(v_work, v_data[active]);
+                    cached = false;
+                };
                 for (;;) {
-                    auto& col = r_data[active];
-                    project_low(col, i);
-                    if (col.empty()) break;
-                    const Int r = col.back();
+                    Int r;
+                    if (cached) {
+                        r = RTraits::low(r_work);
+                        while (dead(r, i)) {
+                            r_work.flip(r);
+                            ++stats.n_lazy_row_erases;
+                            r = RTraits::low(r_work);
+                        }
+                    } else {
+                        auto& col = r_data[active];
+                        while (not col.empty() and dead(col.back(), i)) {
+                            col.pop_back();
+                            ++stats.n_lazy_row_erases;
+                        }
+                        r = col.empty() ? Int(-1) : col.back();
+                    }
+                    if (r < 0) break;
                     Int& owner = _pivots[r];
                     if (owner < 0) {
                         owner = active;
                         break;
                     }
-                    const Int src = std::min(owner, active);
-                    const Int dst = std::max(owner, active);
-                    add(r_data[dst], r_data[src]);
+                    Int src = owner;
+                    if (active < owner) {
+                        // The active column is now the donor; materialize it first
+                        flush();
+                        src = active;
+                        active = owner;
+                    }
+                    if (not cached) {
+                        if (not reserved) {
+                            RTraits::reserve(r_work, n);
+                            if (track_v)
+                                RTraits::reserve(v_work, n);
+                            reserved = true;
+                        }
+                        RTraits::load_to_cache(r_data[active], r_work);
+                        if (track_v)
+                            RTraits::load_to_cache(v_data[active], v_work);
+                        cached = true;
+                    }
+                    RTraits::add_to_cached(r_data[src], r_work);
                     ++stats.n_column_additions_r;
                     if (track_v) {
-                        add(v_data[dst], v_data[src]);
+                        RTraits::add_to_cached(v_data[src], v_work);
                         ++stats.n_column_additions_v;
                     }
                     // The earlier column keeps its pivot; the later column
                     // becomes the sole active column, with a smaller low.
                     owner = src;
-                    active = dst;
                     ++chain_length;
                 }
+                flush();
                 stats.max_repair_chain = std::max(stats.max_repair_chain,
                                                   chain_length);
             }

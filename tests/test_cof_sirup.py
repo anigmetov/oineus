@@ -102,6 +102,21 @@ def test_single_deletion_changes_arbitrarily_many_active_columns(k, track_v):
     assert s.n_column_additions_r == k - 1
 
 
+@pytest.mark.parametrize('repr', list(oin.ColumnRepr))
+@pytest.mark.parametrize('track_v', [False, True])
+def test_repair_cache_handoff_and_reuse(repr, track_v):
+    d = ([[] for _ in range(8)]
+         + [[0, 4, 6, 7], [2, 3, 4], [5, 7], [1, 2, 6], [0, 1, 3, 5]])
+    dc = raw(d, track_v)
+    # Deleting row 7 triggers 8 -> 10, 10 -> 11, then 9 -> 11.
+    # Column 10 must be flushed before serving as a donor. Column 11
+    # receives two additions and then exposes the already deleted row 3.
+    stats = assert_updated(dc, [3, 7], col_repr=repr)
+    assert stats.n_column_additions_r == stats.max_repair_chain == 3
+    assert stats.n_lazy_row_erases == 2
+    assert dc.r_data[6:] == [[0, 3, 5], [2, 3], [4], [0, 1], []]
+
+
 @pytest.mark.parametrize('track_v', [False, True])
 def test_batch_is_sequential_and_future_removed_donors_stay_live(track_v):
     d = [[], [], [], [], [], [], [2, 3, 5], [1, 4, 5], [0, 1, 3], [0, 2, 4]]
@@ -199,14 +214,15 @@ def geometric_sizes(fil):
 @pytest.mark.parametrize('repr', list(oin.ColumnRepr))
 @pytest.mark.parametrize('mode', ['R', 'RV', 'imported'])
 @pytest.mark.parametrize('clear', [False, True])
-def test_repeated_stars_against_cold_homology_and_cohomology(repr, mode, clear):
+@pytest.mark.parametrize('tied', [False, True])
+def test_repeated_stars_against_cold_homology_and_cohomology(repr, mode, clear, tied):
     rng = random.Random(91207)
     cells = []
     for k in range(1, 4):
         dimension = list(combinations(range(10), k))
         rng.shuffle(dimension)
         cells += dimension if k < 3 else dimension[:35]
-    fil = oin.Filtration([oin.Simplex(list(vertices), float(i))
+    fil = oin.Filtration([oin.Simplex(list(vertices), float(len(vertices) if tied else i))
                           for i, vertices in enumerate(cells)])
     dc = oin.Decomposition(fil, True)
     dc.reduce(reduction_params(mode == 'RV', clear))
