@@ -130,3 +130,40 @@ def test_topology_optimizer_simplify_runs():
     iv = opt.simplify(epsilon=0.1, strategy=oin.DenoiseStrategy.BirthBirth, dim=0)
     # IndicesValues is a (indices, values) pair; lengths must agree.
     assert len(list(iv[0])) == len(list(iv[1]))
+
+
+@pytest.mark.skipif(not HAS_TORCH, reason="requires torch")
+@pytest.mark.parametrize("values_on", ["vertices", "cells"])
+@pytest.mark.parametrize("negate", [False, True])
+@pytest.mark.parametrize("n_threads", [1, 4])
+def test_diff_cube_filtration_respects_max_dim(values_on, negate, n_threads):
+    """Differentiable cube_filtration must truncate to max_dim < ndim and keep gradients exact."""
+    rng = np.random.default_rng(7)
+    data_np = _random_grid(rng, (5, 5, 5))
+    data_trunc = torch.tensor(data_np, requires_grad=True)
+    data_full = torch.tensor(data_np, requires_grad=True)
+
+    df_trunc = od.cube_filtration(data_trunc, negate=negate, max_dim=2, values_on=values_on, n_threads=n_threads)
+    fil_nd = oin.cube_filtration(data_np, negate=negate, max_dim=2, values_on=values_on, n_threads=n_threads)
+    df_full = od.cube_filtration(data_full, negate=negate, max_dim=3, values_on=values_on, n_threads=1)
+
+    assert df_trunc.under_fil.max_dim == 2
+    assert len(df_trunc) == len(fil_nd)
+    nd_values = np.array([fil_nd.cube_value_by_sorted_id(i) for i in range(len(fil_nd))])
+    np.testing.assert_allclose(df_trunc.values.detach().numpy(), nd_values, atol=0.0, rtol=0.0)
+
+    dgms_trunc = od.persistence_diagram(df_trunc, include_inf_points=False)
+    dgms_full = od.persistence_diagram(df_full, include_inf_points=False)
+    assert dgms_trunc[0].shape[0] > 0 and dgms_trunc[1].shape[0] > 0
+    (dgms_trunc[0].sum() + dgms_trunc[1].sum()).backward()
+    (dgms_full[0].sum() + dgms_full[1].sum()).backward()
+
+    assert data_trunc.grad is not None
+    assert torch.isfinite(data_trunc.grad).all()
+    assert torch.any(data_trunc.grad != 0)
+    np.testing.assert_allclose(
+        data_trunc.grad.detach().numpy(),
+        data_full.grad.detach().numpy(),
+        atol=1e-12,
+        rtol=0.0,
+    )

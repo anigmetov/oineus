@@ -284,6 +284,8 @@ public:
                 for(Int face_part = 0; face_part < (1 << dim); ++face_part) {
                     Int cube_id = v_part | face_part;
                     GridCube cube = GridCube(cube_id);
+                    if (cube.dim() > top_d)
+                        continue;
 
                     auto [is_valid, cube_value] = get_cube_validity_and_value(cube, negate);
 
@@ -313,7 +315,7 @@ public:
             threads.reserve(n_threads);
 
             for (int t = 0; t < n_threads; ++t) {
-                threads.emplace_back([this, t, n_threads, n_vertices, negate, &thread_cubes]() {
+                threads.emplace_back([this, t, n_threads, n_vertices, top_d, negate, &thread_cubes]() {
                     auto& local_cubes = thread_cubes[t];
 
                     // Calculate contiguous chunk for this thread
@@ -326,6 +328,8 @@ public:
                         for(Int face_part = 0; face_part < (1 << dim); ++face_part) {
                             Int cube_id = v_part | face_part;
                             GridCube cube = GridCube(cube_id);
+                            if (cube.dim() > top_d)
+                                continue;
                             auto [is_valid, cube_value] = get_cube_validity_and_value(cube, negate);
                             if (is_valid) {
                                 local_cubes.emplace_back(std::move(cube), cube_value);
@@ -404,6 +408,8 @@ public:
                 for(Int face_part = 0; face_part < (1 << dim); ++face_part) {
                     Int cube_id = v_part | face_part;
                     GridCube cube = GridCube(cube_id);
+                    if (cube.dim() > top_d)
+                        continue;
 
                     auto [is_valid, cube_value, critical_index] = get_cube_validity_value_and_crit_index(cube, negate);
 
@@ -438,7 +444,7 @@ public:
             threads.reserve(n_threads);
 
             for (int t = 0; t < n_threads; ++t) {
-                threads.emplace_back([this, t, n_threads, n_vertices, negate, &thread_cubes, &thread_crit_indices]() {
+                threads.emplace_back([this, t, n_threads, n_vertices, top_d, negate, &thread_cubes, &thread_crit_indices]() {
                     auto& local_cubes = thread_cubes[t];
                     auto& local_crit_indices = thread_crit_indices[t];
 
@@ -452,6 +458,8 @@ public:
                         for(Int face_part = 0; face_part < (1 << dim); ++face_part) {
                             Int cube_id = v_part | face_part;
                             GridCube cube = GridCube(cube_id);
+                            if (cube.dim() > top_d)
+                                continue;
                             auto [is_valid, cube_value, crit_index] = get_cube_validity_value_and_crit_index(cube, negate);
                             if (is_valid) {
                                 local_cubes.emplace_back(std::move(cube), cube_value);

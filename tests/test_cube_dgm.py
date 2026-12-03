@@ -300,3 +300,98 @@ class TestLargeGrids:
         dgms_gudhi = get_gudhi_dgms(a, values_on)
         dgms_oin = get_oin_dgms(a, values_on=values_on, n_threads=4, dualize=False)
         assert dgms_equal(dgms_gudhi, dgms_oin)
+
+
+def _expected_cube_skeleton_size(shape, max_dim, values_on):
+    from itertools import combinations
+    import math
+
+    comp_shape = tuple(s + 1 for s in shape) if values_on == "cells" else tuple(shape)
+    total = 0
+    for d in range(max_dim + 1):
+        for axes in combinations(range(len(comp_shape)), d):
+            axes_set = set(axes)
+            total += math.prod(
+                (comp_shape[i] - 1 if i in axes_set else comp_shape[i])
+                for i in range(len(comp_shape))
+            )
+    return total
+
+
+def _assert_single_dgm_close(d1, d2, atol=1e-6):
+    """Compare single-dimension diagrams safely even when -inf deaths are present."""
+    d1 = np.asarray(d1, dtype=np.float64)
+    d2 = np.asarray(d2, dtype=np.float64)
+    assert d1.shape == d2.shape
+    if d1.size == 0:
+        return
+    fin1 = np.all(np.isfinite(d1), axis=1)
+    fin2 = np.all(np.isfinite(d2), axis=1)
+    f1, f2 = d1[fin1], d2[fin2]
+    assert f1.shape == f2.shape
+    if f1.size:
+        o1 = np.lexsort((f1[:, 1], f1[:, 0]))
+        o2 = np.lexsort((f2[:, 1], f2[:, 0]))
+        np.testing.assert_allclose(f1[o1], f2[o2], atol=atol, rtol=0.0)
+    e1, e2 = d1[~fin1], d2[~fin2]
+    assert e1.shape == e2.shape
+    if e1.size:
+        np.testing.assert_array_equal(np.isposinf(e1[:, 1]), np.isposinf(e2[:, 1]))
+        np.testing.assert_array_equal(np.isneginf(e1[:, 1]), np.isneginf(e2[:, 1]))
+        np.testing.assert_allclose(np.sort(e1[:, 0]), np.sort(e2[:, 0]), atol=atol, rtol=0.0)
+
+
+class TestCubeMaxDim:
+    """Verify cube_filtration respects max_dim < ndim across serial, parallel, and fused paths."""
+
+    @pytest.mark.parametrize("shape,max_dim", [
+        ((4, 5, 6), 0),
+        ((4, 5, 6), 1),
+        ((4, 5, 6), 2),
+        ((3, 3, 4, 3), 2),
+    ])
+    @pytest.mark.parametrize("values_on", ["vertices", "cells"])
+    @pytest.mark.parametrize("n_threads", [1, 4])
+    @pytest.mark.parametrize("dualize", [False, True])
+    def test_cube_filtration_respects_max_dim(self, shape, max_dim, values_on, n_threads, dualize):
+        rng = np.random.default_rng(123)
+        a = rng.standard_normal(shape)
+
+        fil = oin.cube_filtration(a, max_dim=max_dim, values_on=values_on, n_threads=n_threads)
+        assert fil.max_dim == max_dim
+        assert len(fil) == _expected_cube_skeleton_size(shape, max_dim, values_on)
+
+        reduce_kwargs = {"n_threads": n_threads, "dualize": dualize}
+        if n_threads > 1:
+            reduce_kwargs["use_apparent_pairs"] = True
+
+        dgms_trunc = oin.reduce(fil, **reduce_kwargs).diagram(fil)
+        if max_dim == 0:
+            assert len(dgms_trunc) == 1
+            h0 = dgms_trunc.in_dimension(0)
+            assert h0.shape == (len(fil), 2)
+            assert np.all(np.isposinf(h0[:, 1]))
+        else:
+            # Diagrams in dimensions 0 .. max_dim - 1 must match full-dimensional cubical persistence
+            fil_full = oin.cube_filtration(a, values_on=values_on, n_threads=1)
+            dgms_full = oin.reduce(fil_full, n_threads=n_threads, dualize=dualize).diagram(fil_full)
+            for d in range(max_dim):
+                _assert_single_dgm_close(dgms_full.in_dimension(d), dgms_trunc.in_dimension(d))
+
+    @pytest.mark.parametrize("values_on", ["vertices", "cells"])
+    @pytest.mark.parametrize("n_threads", [1, 4])
+    @pytest.mark.parametrize("dualize", [False, True])
+    def test_cube_filtration_max_dim_negate(self, values_on, n_threads, dualize):
+        rng = np.random.default_rng(456)
+        a = rng.standard_normal((4, 5, 4))
+
+        fil = oin.cube_filtration(a, negate=True, max_dim=2, values_on=values_on, n_threads=n_threads)
+        fil_full = oin.cube_filtration(a, negate=True, values_on=values_on, n_threads=1)
+
+        assert fil.max_dim == 2
+        assert len(fil) == _expected_cube_skeleton_size(a.shape, 2, values_on)
+
+        dgms_trunc = oin.reduce(fil, n_threads=n_threads, dualize=dualize).diagram(fil)
+        dgms_full = oin.reduce(fil_full, n_threads=n_threads, dualize=dualize).diagram(fil_full)
+        for d in range(2):
+            _assert_single_dgm_close(dgms_full.in_dimension(d), dgms_trunc.in_dimension(d))
