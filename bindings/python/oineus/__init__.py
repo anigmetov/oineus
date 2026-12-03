@@ -1692,13 +1692,54 @@ def compute_diagrams_ls(data: np.ndarray, negate: bool=False, wrap: bool=False,
 
 
 def compute_diagrams_vr(data: np.ndarray, from_pwdists: bool=False, max_dim: int=-1, max_diameter: float = -1.0, params: typing.Optional[ReductionParams]=None, include_inf_points: bool=True, dualize: bool=True):
+    """Compute Vietoris-Rips persistence diagrams from a point cloud or distance matrix.
+
+    ``max_dim`` specifies the maximal diagram (homological) dimension: simplices
+    up to dimension ``max_dim + 1`` are enumerated internally so diagrams in
+    dimensions ``0 .. max_dim`` have complete death values, and the truncated
+    ``(max_dim + 1)`` slot is trimmed off before returning.
+
+    Args:
+        data: ``(n, d)`` point cloud array, or ``(n, n)`` pairwise distance
+            matrix when ``from_pwdists=True``.
+        from_pwdists: If True, interpret ``data`` as a square distance matrix.
+        max_dim: Maximal homology diagram dimension to return. When ``max_dim < 0``
+            (default), defaults to ``max(0, data.shape[1] - 1)`` for point clouds,
+            and raises ``RuntimeError`` when ``from_pwdists=True``.
+        max_diameter: Maximum edge length / simplex diameter cutoff. Negative
+            values default to the enclosing radius (:func:`max_distance`).
+        params: Optional :class:`ReductionParams` (controls ``n_threads``,
+            ``use_clearing``, ``use_apparent_pairs``, etc.).
+        include_inf_points: Include essential bars at infinity in output diagrams.
+        dualize: If True (default), compute persistent cohomology (typically
+            faster on Vietoris-Rips complexes with clearing); if False, homology.
+
+    Returns:
+        :class:`Diagrams` containing dimensions ``0 .. eff_max_dim`` (length
+        ``eff_max_dim + 1``), where ``eff_max_dim`` is ``max_dim`` if
+        non-negative else ``max(0, data.shape[1] - 1)``.
+    """
     if params is None:
         params = _oineus.ReductionParams()
-    # max_dim is maximal dimension of the _diagram_, we need simplices one dimension higher, hence +1
-    fil = vr_filtration(data, from_pwdists, max_dim=max_dim, max_diameter=max_diameter, with_critical_edges=False, n_threads=params.n_threads)
+    data_arr = np.asarray(data)
+    if data_arr.ndim != 2:
+        raise ValueError("data must be a 2D array")
+    if from_pwdists and data_arr.shape[0] != data_arr.shape[1]:
+        raise ValueError("from_pwdists=True requires a square pairwise-distance matrix")
+    if max_dim < 0:
+        if from_pwdists:
+            raise RuntimeError("compute_diagrams_vr: if input is pairwise distance matrix, max_dim must be specified")
+        eff_max_dim = max(0, data_arr.shape[1] - 1)
+    else:
+        eff_max_dim = max_dim
+    # eff_max_dim is maximal dimension of the diagram; we need simplices one dimension higher
+    fil = vr_filtration(data_arr, from_pwdists, max_dim=eff_max_dim + 1, max_diameter=max_diameter, with_critical_edges=False, n_threads=params.n_threads)
     dcmp = _oineus.Decomposition(fil, dualize)
     dcmp.reduce(params)
-    return dcmp.diagram(fil=fil, include_inf_points=include_inf_points, n_threads=params.n_threads)
+    dgms = dcmp.diagram(fil=fil, include_inf_points=include_inf_points, n_threads=params.n_threads)
+    dgms.trim_to_dim(eff_max_dim)
+    dgms.pad_to_dim(eff_max_dim)
+    return dgms
 
 
 def alpha_filtration(points: np.ndarray,
@@ -2406,6 +2447,7 @@ _PUBLIC_API_NAMES = [
     "get_boundary_matrix",
     "get_denoise_target",
     "get_induced_matching",
+    "remove_simplices",
     "get_nth_persistence",
     "get_permutation_dtv",
     "get_permutation",

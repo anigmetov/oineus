@@ -212,3 +212,68 @@ def test_diagram_point_index_persistence():
     p.death_index = 9
     assert p.index_persistence == 7
     assert abs(p.persistence - 0.75) < ABS_TOL
+
+
+def test_compute_diagrams_vr_max_dim_is_diagram_dimension():
+    # 12 points evenly spaced on the unit circle: H_1 has one prominent finite loop
+    # killed by 2-simplices across the circle.
+    angles = np.linspace(0.0, 2.0 * np.pi, 12, endpoint=False)
+    circle = np.column_stack([np.cos(angles), np.sin(angles)]).astype(REAL_DTYPE)
+
+    dgms_1 = oin.compute_diagrams_vr(circle, max_dim=1, include_inf_points=True)
+    assert len(dgms_1) == 2
+    h1 = dgms_1.in_dimension(1)
+    assert h1.shape[0] >= 1
+    assert np.all(np.isfinite(h1)), "H_1 bars on a closed circle must die finitely via 2-simplices"
+    assert float(np.max(h1[:, 1] - h1[:, 0])) > 1.0
+
+    # Default max_dim=-1 on 2D points computes H_0 and H_1 (diagram max_dim = d - 1 = 1)
+    dgms_default = oin.compute_diagrams_vr(circle)
+    assert len(dgms_default) == 2
+    assert np.allclose(dgms_default[1], h1, atol=ABS_TOL)
+
+    # max_dim=0 returns only H_0 (killed by 1-simplices) matching dgms_1[0]
+    dgms_0 = oin.compute_diagrams_vr(circle, max_dim=0, include_inf_points=True)
+    assert len(dgms_0) == 1
+    assert np.sum(np.isinf(dgms_0[0][:, 1])) == 1
+    o0 = np.lexsort((dgms_0[0][:, 1], dgms_0[0][:, 0]))
+    o1 = np.lexsort((dgms_1[0][:, 1], dgms_1[0][:, 0]))
+    assert np.allclose(dgms_0[0][o0], dgms_1[0][o1], atol=ABS_TOL)
+
+    # Homology (dualize=False) matches cohomology (dualize=True) as a multiset
+    dgms_hom = oin.compute_diagrams_vr(circle, max_dim=1, include_inf_points=True, dualize=False)
+    assert len(dgms_hom) == 2
+    for d in (0, 1):
+        a, b = dgms_hom[d], dgms_1[d]
+        assert a.shape == b.shape
+        oa = np.lexsort((a[:, 1], a[:, 0]))
+        ob = np.lexsort((b[:, 1], b[:, 0]))
+        assert np.allclose(a[oa], b[ob], atol=ABS_TOL)
+
+    # float32 input routes to _f32 backend and preserves float32 dtype
+    dgms_f32 = oin.compute_diagrams_vr(circle.astype(np.float32), max_dim=1, include_inf_points=True)
+    assert len(dgms_f32) == 2
+    assert dgms_f32[1].dtype == np.float32
+    assert np.allclose(dgms_f32[1], h1, atol=1e-5)
+
+    # Python list-of-lists input is accepted
+    dgms_list = oin.compute_diagrams_vr(circle.tolist(), max_dim=1, include_inf_points=True)
+    assert len(dgms_list) == 2
+    assert np.allclose(dgms_list[1], h1, atol=ABS_TOL)
+
+    # Tiny max_diameter with no higher simplices still pads up to requested max_dim
+    dgms_empty_h1 = oin.compute_diagrams_vr(circle, max_dim=1, max_diameter=0.0, include_inf_points=True)
+    assert len(dgms_empty_h1) == 2
+    assert dgms_empty_h1[1].shape == (0, 2)
+
+    # Non-square distance matrix raises ValueError even when max_dim=-1
+    with pytest.raises(ValueError, match="square"):
+        oin.compute_diagrams_vr(np.zeros((4, 5), dtype=REAL_DTYPE), from_pwdists=True)
+
+    # Pairwise distances require explicit max_dim and agree with point-cloud VR
+    dists = np.linalg.norm(circle[:, None, :] - circle[None, :, :], axis=-1).astype(REAL_DTYPE)
+    with pytest.raises(RuntimeError):
+        oin.compute_diagrams_vr(dists, from_pwdists=True)
+    dgms_pw = oin.compute_diagrams_vr(dists, from_pwdists=True, max_dim=1, include_inf_points=True)
+    assert len(dgms_pw) == 2
+    assert np.allclose(dgms_pw[1], h1, atol=ABS_TOL)

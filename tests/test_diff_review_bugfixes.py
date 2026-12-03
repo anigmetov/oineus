@@ -236,7 +236,7 @@ def test_compute_ker_cok_reduction_cyl_smoke():
 @pytest.mark.parametrize("name", [
     "vr_filtration", "freudenthal_filtration", "cube_filtration",
     "min_filtration", "mapping_cylinder", "multiply_filtration",
-    "compute_ker_cok_reduction_cyl",
+    "compute_ker_cok_reduction_cyl", "remove_simplices",
     "Filtration", "ProdFiltration",
     "Simplex", "FiltrationKind", "KerImCokReduced", "KerImCokReducedProd",
     "TopologyOptimizer", "TopologyOptimizerProd",
