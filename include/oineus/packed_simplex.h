@@ -6,6 +6,7 @@
 #include <unordered_set>
 #include <functional>
 #include <utility>
+#include <type_traits>
 #include <algorithm>
 #include <cassert>
 
@@ -124,24 +125,28 @@ struct BitPacked {
         if (dim_ == 0)
             return;
         const int b = g.bits;
-        const Word mask = field_mask(b);
+        const auto uid = [this] {
+            // Older libstdc++ lacks make_unsigned for __int128 in strict mode
+            if constexpr (sizeof(Word) == sizeof(unsigned __int128))
+                return static_cast<unsigned __int128>(uid_);
+            else
+                return static_cast<std::make_unsigned_t<Word>>(uid_);
+        }();
+        const auto shifted = uid >> b;
         for (dim_type drop = 0; drop <= dim_; ++drop) {
-            Word fw = 0;
-            dim_type pos = 0;
-            for (dim_type i = 0; i <= dim_; ++i) {
-                if (i == drop)
-                    continue;
-                Word field = (uid_ >> (i * static_cast<size_t>(b))) & mask;
-                fw |= field << (pos * static_cast<size_t>(b));
-                ++pos;
-            }
-            visit(fw);
+            // Keep the fields below drop; take the rest from one field higher
+            const auto low_mask = (decltype(uid){1} << (drop * b)) - 1;
+            Word face_uid = (uid & low_mask) | (shifted & ~low_mask);
+            visit(face_uid);
         }
     }
 
     std::vector<Word> boundary(const Geometry& g) const
     {
+        if (dim_ == 0)
+            return {};
         std::vector<Word> result;
+        result.reserve(dim_ + 1);
         boundary_into(g, [&result](Word u) { result.push_back(u); });
         return result;
     }

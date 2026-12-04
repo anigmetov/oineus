@@ -161,6 +161,25 @@ TEST_CASE("bit-packed simplex: pack / unpack / boundary by hand")
     REQUIRE(v.vertices(g) == std::vector<Int>{4});
 }
 
+TEST_CASE("bit-packed simplex: full signed word gives canonical face UIDs")
+{
+    using SignedPacked = oineus::BitPacked<Int, std::int64_t>;
+    const PackedGeom g{16};
+    const std::vector<Int> vertices{0, 1, 2, 32768};
+    const SignedPacked cell(vertices, g.bits);
+
+    std::vector<std::int64_t> expected;
+    for (size_t drop = 0; drop < vertices.size(); ++drop) {
+        auto face = vertices;
+        face.erase(face.begin() + drop);
+        expected.push_back(SignedPacked(face, g.bits).get_uid());
+    }
+
+    std::vector<std::int64_t> actual;
+    cell.boundary_into(g, [&](auto& uid) { actual.push_back(uid); });
+    REQUIRE(actual == expected);
+}
+
 // vertices_from_simplex_uid is the inverse of simplex_uid: it recovers the ascending
 // vertex set from the universal combinatorial uid. It is the Python-facing uid-contract
 // translation -- a (fat) simplex's uid decodes back to vertices, which the slim/packed
