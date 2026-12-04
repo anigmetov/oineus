@@ -80,6 +80,9 @@ class DiffMixupBarcodes:
     def __contains__(self, dim):
         return dim in self._diagrams
 
+    def __iter__(self):
+        return iter(self.keys())
+
     def keys(self):
         return sorted(self._diagrams)
 
@@ -156,7 +159,7 @@ def mixup_barcodes(A, B, max_dim=1, max_diameter=None, eps=1e-6, n_threads=1):
         max_dim: largest homological degree; simplices up to dimension
             max_dim + 1 are enumerated. Default 1.
         max_diameter: common truncation threshold for both filtrations;
-            default: the enclosing radius of A (every finite bar of VR(A)
+            default (None or negative): the enclosing radius of A (every finite bar of VR(A)
             and every image death lies below it).
         eps: smoothing constant of the differentiable VR values
             sqrt(dist^2 + eps) (see oineus.diff.vr_filtration).
@@ -212,7 +215,7 @@ def mixup_barcodes(A, B, max_dim=1, max_diameter=None, eps=1e-6, n_threads=1):
     A_np = tensor_to_real_numpy(epy.astensor(A),
                                 dtype=real_dtype_for_tensor(epy.astensor(union)))
 
-    if max_diameter is None:
+    if max_diameter is None or max_diameter < 0:
         max_diameter = float(max_distance(A_np)) if len(A_np) >= 2 else 0.0
 
     # differentiable filtration of the union; fat cells (see oineus.mixup:

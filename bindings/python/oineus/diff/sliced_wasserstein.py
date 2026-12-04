@@ -256,14 +256,14 @@ def sliced_wasserstein_distance(dgm1, dgm2, n_directions=100,
     require_torch(dgm1, "sliced_wasserstein_distance")
     require_torch(dgm2, "sliced_wasserstein_distance")
     q = _validate_q(q)
+    # zero that keeps grad_fn, so a loss over empty diagrams still backprops
+    total_cost = (dgm1[:0].sum() + dgm2[:0].sum().to(dgm1.device)).to(dgm1.dtype)
     if len(dgm1) == 0 and len(dgm2) == 0:
-        return torch.tensor(0.0, dtype=dgm1.dtype, device=dgm1.device)
+        return total_cost
 
     # Split into finite and essential
     fin1, ess1 = _split_finite_essential(dgm1)
     fin2, ess2 = _split_finite_essential(dgm2)
-
-    total_cost = torch.tensor(0.0, dtype=dgm1.dtype, device=dgm1.device)
 
     # Handle essential points if requested
     if not ignore_inf_points:
@@ -338,14 +338,14 @@ def sliced_wasserstein_distance_diag_corrected(dgm1, dgm2, n_directions=100,
     require_torch(dgm1, "sliced_wasserstein_distance_diag_corrected")
     require_torch(dgm2, "sliced_wasserstein_distance_diag_corrected")
     q = _validate_q(q)
+    # zero that keeps grad_fn, so a loss over empty diagrams still backprops
+    total_cost = (dgm1[:0].sum() + dgm2[:0].sum().to(dgm1.device)).to(dgm1.dtype)
     if len(dgm1) == 0 and len(dgm2) == 0:
-        return torch.tensor(0.0, dtype=dgm1.dtype, device=dgm1.device)
+        return total_cost
 
     # Split into finite and essential
     fin1, ess1 = _split_finite_essential(dgm1)
     fin2, ess2 = _split_finite_essential(dgm2)
-
-    total_cost = torch.tensor(0.0, dtype=dgm1.dtype, device=dgm1.device)
 
     # Handle essential points if requested
     if not ignore_inf_points:

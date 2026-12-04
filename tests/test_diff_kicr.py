@@ -475,8 +475,9 @@ def test_disabled_family_raises(backend):
     K, L = _known_filtrations(1)
     dgms = od.kicr_diagrams(_as_diff(K, backend), L, kernel=False)
     assert dgms.families == ("image", "cokernel")
-    with pytest.raises(RuntimeError, match="kernel"):
+    with pytest.raises(AttributeError, match="kernel"):
         dgms.kernel
+    assert not hasattr(dgms, "kernel")
     # the other families still work
     assert _np(dgms.image[0]).shape == (0, 2)
     np.testing.assert_array_equal(_np(dgms.cokernel[0]), [[0.0, 10.0]])

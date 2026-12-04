@@ -469,8 +469,8 @@ def _content_terms(fil, cochain, cdata, edge_relaxed):
     """
     values = fil.values
     if not edge_relaxed:
-        ids = torch.from_numpy(np.ascontiguousarray(cochain.sorted_ids))
-        w = torch.from_numpy(np.ascontiguousarray(cochain.weights)).to(values.dtype)
+        ids = torch.from_numpy(np.ascontiguousarray(cochain.sorted_ids)).to(values.device)
+        w = torch.from_numpy(np.ascontiguousarray(cochain.weights)).to(device=values.device, dtype=values.dtype)
         return (w * values[ids]).sum()
 
     k1 = cochain.degree
@@ -488,8 +488,8 @@ def _content_terms(fil, cochain, cdata, edge_relaxed):
         for ftup in new_facets:
             gid = cdata.dim_first[k] + idx[ftup]
             edge_weight[gid] = edge_weight.get(gid, 0.0) + w / len(new_facets)
-    ids = torch.from_numpy(np.fromiter(edge_weight.keys(), dtype=np.int64))
-    w = torch.from_numpy(np.fromiter(edge_weight.values(), dtype=np.float64)).to(values.dtype)
+    ids = torch.from_numpy(np.fromiter(edge_weight.keys(), dtype=np.int64)).to(values.device)
+    w = torch.from_numpy(np.fromiter(edge_weight.values(), dtype=np.float64)).to(device=values.device, dtype=values.dtype)
     return (w * values[ids]).sum()
 
 

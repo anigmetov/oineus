@@ -600,7 +600,7 @@ def plot_diagram_gradient(
     points. Two filters keep the overlay readable:
 
     - ``min_persistence``: drop arrows on points with persistence
-      ``death - birth < min_persistence``. Closest analog of "draw arrows
+      ``|death - birth| < min_persistence``. Closest analog of "draw arrows
       only on the high-persistence outliers". Default ``None`` (no
       threshold).
     - ``top_k_arrows``: keep only the top-K by ``|grad|``. When unset and
@@ -686,7 +686,8 @@ def plot_diagram_gradient(
             if pts.shape[0] == 0:
                 new_finite[dim] = (pts, g)
                 continue
-            mask = (pts[:, 1] - pts[:, 0]) >= min_persistence
+            # abs: superlevel (negate=True) diagrams have death < birth
+            mask = np.abs(pts[:, 1] - pts[:, 0]) >= min_persistence
             new_finite[dim] = (pts[mask], g[mask])
         finite_by_dim = new_finite
         total_finite = sum(pts.shape[0] for pts, _ in finite_by_dim.values())
@@ -1168,15 +1169,11 @@ def plot_matching(
 # ---------------------------------------------------------------------------
 
 def _cube_filtration_types():
-    """Return the tuple of CubeFiltration_*D types or () if unavailable."""
+    """Return the tuple of CubeFiltration_*D types of every built Real backend, or () if unavailable."""
     try:
-        from .. import _oineus
-        return (
-            _oineus._CubeFiltration_1D,
-            _oineus._CubeFiltration_2D,
-            _oineus._CubeFiltration_3D,
-            _oineus._CubeFiltration_4D,
-        )
+        from .._dtype import REAL_MODULES
+        return tuple(getattr(mod, f"_CubeFiltration_{d}D")
+                     for mod in REAL_MODULES.values() for d in (1, 2, 3, 4))
     except (ImportError, AttributeError):
         return ()
 

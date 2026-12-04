@@ -58,17 +58,14 @@ def _to_dim_diagrams(
         if dims is None:
             max_scan_dim = 64 if max_dimension is None else int(max_dimension)
             out = {}
-            seen_non_empty = False
             for dim in range(max_scan_dim + 1):
                 try:
                     arr = _array_diagram(diagrams.in_dimension(dim, as_numpy=True))
                 except (IndexError, RuntimeError):
                     break
+                # skip, don't stop at, an empty dim: H_1 can be empty below a non-empty H_2
                 if arr.shape[0] == 0:
-                    if seen_non_empty:
-                        break
                     continue
-                seen_non_empty = True
                 out[dim] = arr
             if not out:
                 out[0] = np.empty((0, 2), dtype=float)

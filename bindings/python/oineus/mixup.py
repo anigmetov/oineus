@@ -288,6 +288,9 @@ class MixupBarcodes:
     def __contains__(self, dim):
         return dim in self._triples
 
+    def __iter__(self):
+        return iter(self.keys())
+
     def keys(self):
         return sorted(self._triples)
 
@@ -409,10 +412,11 @@ def mixup_barcodes(A, B, max_dim=1, max_diameter=None, n_threads=1):
         Largest homological degree; simplices up to dimension max_dim + 1
         are enumerated. Default 1.
     max_diameter : float or None
-        Common truncation threshold for both filtrations. Default: the
-        enclosing radius of A, which is enough for every finite bar of
-        VR(A) -- and hence every image death -- to be present; only the
-        essential connected-component bar remains at infinity.
+        Common truncation threshold for both filtrations. Default (None or
+        negative, the vr_filtration sentinel): the enclosing radius of A,
+        which is enough for every finite bar of VR(A) -- and hence every
+        image death -- to be present; only the essential
+        connected-component bar remains at infinity.
     n_threads : int
         Parallelism of the underlying reductions.
 
@@ -443,7 +447,7 @@ def mixup_barcodes(A, B, max_dim=1, max_diameter=None, n_threads=1):
     if len(A) == 0:
         return MixupBarcodes.empty(max_dim)
 
-    if max_diameter is None:
+    if max_diameter is None or max_diameter < 0:
         # the enclosing radius of A: VR(A) is a cone (hence acyclic) above it,
         # so every finite bar of L, and therefore every image death, is below
         max_diameter = float(max_distance(A)) if len(A) >= 2 else 0.0

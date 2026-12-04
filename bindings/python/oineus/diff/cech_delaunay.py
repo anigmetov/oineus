@@ -499,13 +499,16 @@ def cech_delaunay_filtration(
         elapsed = time.time() - start
         print(f"set alpha_fil values elapsed: {elapsed:.3f}")
 
-    # sort values in each dimension independently, in a differentiable way:
+    # gather in the filtration's sorted order: set_values breaks value ties by
+    # buffer position, a per-dim (unstable) sort may permute ties differently
+    # and attach a gradient to the wrong simplex
     if print_time:
         start = time.time()
-    sorted_vals = torch.cat([ torch.sort(vals)[0] for vals in values_in_dim])
+    perm = torch.as_tensor(np.asarray(alpha_fil.inv_sorting_permutation(), dtype=np.int64), device=cd_vals.device)
+    sorted_vals = cd_vals[perm]
     if print_time:
         elapsed = time.time() - start
-        print(f"sort values by dimension elapsed: {elapsed:.3f}")
+        print(f"gather values elapsed: {elapsed:.3f}")
 
     if print_time:
         start = time.time()

@@ -69,10 +69,15 @@ def cech_filtration(points, max_dim: int = -1, max_radius: float = -1.0,
         values_in_dim.append(radii_sq)
 
     # re-sort the filtration on the torch-derived values so the internal
-    # order stays consistent with the per-dim sorted tensor below even
-    # where numpy and torch arithmetic differ in the last ulp
-    fil.set_values(real_buffer_for(fil, torch.cat(values_in_dim)))
+    # order matches them even where numpy and torch arithmetic differ in
+    # the last ulp
+    all_vals = torch.cat(values_in_dim)
+    fil.set_values(real_buffer_for(fil, all_vals))
 
-    sorted_vals = torch.cat([torch.sort(vals)[0] for vals in values_in_dim])
+    # gather in the filtration's sorted order: set_values breaks value ties by
+    # buffer position, a per-dim (unstable) sort may permute ties differently
+    # and attach a gradient to the wrong simplex
+    perm = torch.as_tensor(np.asarray(fil.inv_sorting_permutation(), dtype=np.int64), device=all_vals.device)
+    sorted_vals = all_vals[perm]
     fil.kind = _oineus.FiltrationKind.Cech
     return DiffFiltration(fil, sorted_vals)

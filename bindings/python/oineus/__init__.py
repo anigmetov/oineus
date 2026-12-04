@@ -4,6 +4,7 @@ __version__ = "0.9.39"
 
 import copy
 import typing
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
@@ -1680,15 +1681,36 @@ def remove_simplices(fil, dcmp, seeds, *, close_star=True, stats=None, n_threads
 def compute_diagrams_ls(data: np.ndarray, negate: bool=False, wrap: bool=False,
                         max_dim: typing.Optional[int]=None, params: typing.Optional[ReductionParams]=None,
                         include_inf_points: bool=True, dualize: bool=False):
-    if max_dim is None:
-        max_dim = data.ndim - 1
+    """Lower-star persistence diagrams of a function on a 1D-4D grid (Freudenthal triangulation).
+
+    ``max_dim`` is the maximal diagram (homological) dimension; the returned
+    Diagrams has dimensions ``0 .. max_dim``. Homology of a D-dimensional grid
+    can be non-zero only up to dimension D - 1 (D for a periodic grid, the
+    D-torus), which is also the default (``None`` or negative). A larger
+    ``max_dim`` triggers a warning, and the diagrams above that dimension
+    are empty.
+    """
+    # a sublevel set of a D-dim grid embeds in R^D (no D-cycles); a periodic grid is the D-torus
+    top_dgm_dim = data.ndim if wrap else data.ndim - 1
+    if max_dim is None or max_dim < 0:
+        max_dim = top_dgm_dim
+    elif max_dim > top_dgm_dim:
+        warnings.warn(f"compute_diagrams_ls: max_dim={max_dim} exceeds {top_dgm_dim}, the top "
+                      f"homology dimension of a {'periodic ' if wrap else ''}{data.ndim}D grid; "
+                      f"diagrams above dimension {top_dgm_dim} are empty", stacklevel=2)
     if params is None:
         params = _oineus.ReductionParams()
-    # max_dim is maximal dimension of the _diagram_, we need simplices one dimension higher, hence +1
-    fil = freudenthal_filtration(data=data, negate=negate, wrap=wrap, max_dim=max_dim + 1, n_threads=params.n_threads)
+    # cells one dimension above the diagram dimension, so its deaths are complete
+    # (freudenthal_filtration caps this at data.ndim)
+    fil = freudenthal_filtration(data=data, negate=negate, wrap=wrap,
+                                 max_dim=min(max_dim, top_dgm_dim) + 1, n_threads=params.n_threads)
     dcmp = _oineus.Decomposition(fil, dualize)
     dcmp.reduce(params)
-    return dcmp.diagram(fil=fil, include_inf_points=include_inf_points, n_threads=params.n_threads)
+    dgms = dcmp.diagram(fil=fil, include_inf_points=include_inf_points, n_threads=params.n_threads)
+    # drop the truncated (max_dim + 1) diagram; pad with empty ones above top_dgm_dim
+    dgms.trim_to_dim(max_dim)
+    dgms.pad_to_dim(max_dim)
+    return dgms
 
 
 def compute_diagrams_vr(data: np.ndarray, from_pwdists: bool=False, max_dim: int=-1, max_diameter: float = -1.0, params: typing.Optional[ReductionParams]=None, include_inf_points: bool=True, dualize: bool=True):
@@ -2337,6 +2359,8 @@ def compute_kernel_image_cokernel_reduction(K, L, params=None, reduction_params=
     if reduction_params is not None:
         if not isinstance(reduction_params, _oineus.ReductionParams):
             raise TypeError("reduction_params must be a ReductionParams instance")
+        # override on a copy: never mutate the caller's params
+        params = copy.copy(params)
         params.params_f = reduction_params
         params.params_g = reduction_params
         params.params_ker = reduction_params

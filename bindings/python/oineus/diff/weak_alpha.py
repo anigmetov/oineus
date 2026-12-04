@@ -109,10 +109,14 @@ def weak_alpha_filtration(points, *, packed: bool = False, print_time: bool = Fa
 
     if print_time:
         start = time.time()
-    sorted_vals = epy.concatenate([epy.sort(vals) for vals in values_in_dim]).raw
+    # gather in the filtration's sorted order: set_values breaks value ties by
+    # buffer position, a per-dim (unstable) sort may permute ties differently
+    # and attach a gradient to the wrong simplex
+    perm = np.asarray(alpha_fil.inv_sorting_permutation(), dtype=np.int64)
+    sorted_vals = cd_vals.raw[perm]
     if print_time:
         elapsed = time.time() - start
-        print(f"sort values elapsed: {elapsed:.3f}")
+        print(f"gather values elapsed: {elapsed:.3f}")
 
     alpha_fil.kind = _oineus.FiltrationKind.WeakAlpha
     return DiffFiltration(alpha_fil, sorted_vals)

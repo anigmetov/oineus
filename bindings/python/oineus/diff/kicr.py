@@ -106,7 +106,7 @@ class KICRFamilyDiagrams:
 
     @property
     def max_dim(self) -> int:
-        return max(self._diagrams.keys())
+        return max(self._diagrams.keys(), default=-1)
 
     def __repr__(self):
         sizes = {d: len(self._index_dgms[d]) for d in sorted(self._index_dgms)}
@@ -125,7 +125,7 @@ class KICRDiagrams:
         loss.backward()                           # gradient lands on K.values
 
     The .kernel / .image / .cokernel properties are KICRFamilyDiagrams;
-    accessing a family that was not computed raises RuntimeError. The
+    accessing a family that was not computed raises AttributeError. The
     live C++ KerImCokReduced is exposed as .reduction.
     """
 
@@ -171,7 +171,8 @@ class KICRDiagrams:
     def _family(self, name):
         fam = self._families.get(name)
         if fam is None:
-            raise RuntimeError(
+            # AttributeError (not RuntimeError) so hasattr/getattr(..., default) work
+            raise AttributeError(
                 f"{name} diagrams were not computed because {name}=False "
                 "was passed to kicr_diagrams")
         return fam
@@ -216,7 +217,7 @@ def kicr_diagrams(K: DiffFiltration, L, *, kernel=True, image=True,
             K.values only.
         kernel, image, cokernel: which families to compute. At least one
             must be True; accessing a disabled family on the result
-            raises RuntimeError.
+            raises AttributeError.
         include_zero_persistence: keep pairs with birth == death. Default
             False, mirroring the non-diff KICR diagrams.
         include_inf_points: only False is supported (Phase 1 of the

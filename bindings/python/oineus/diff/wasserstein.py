@@ -79,13 +79,23 @@ def wasserstein_cost(
         ignore_inf_points=ignore_inf_points,
     )
 
-    total = torch.zeros((), dtype=dtype, device=device)
+    # zero that keeps grad_fn, so a loss over empty diagrams still backprops
+    total = (dgm_a[:0].sum() + dgm_b[:0].sum().to(device)).to(dtype)
 
     def _pair_dist(pts_a, pts_b):
         diff = pts_a - pts_b
         if np.isinf(internal_p):
-            return torch.max(torch.abs(diff), dim=1)[0]
+            # amax splits the gradient evenly among tied coordinates (max gives it all to the first)
+            return torch.amax(torch.abs(diff), dim=1)
         return torch.sum(torch.abs(diff) ** internal_p, dim=1) ** (1.0 / internal_p)
+
+    def _diag_dist(pts):
+        if np.isinf(internal_p):
+            # closed form |d - b| / 2: via the detached midpoint the two coords
+            # tie exactly and torch.max sends the whole gradient to birth
+            return 0.5 * torch.abs(pts[:, 1] - pts[:, 0])
+        mid = ((pts[:, 0] + pts[:, 1]) / 2.0).detach()
+        return _pair_dist(pts, torch.stack([mid, mid], dim=1))
 
     # 1. finite-to-finite
     ftf = matching.finite_to_finite
@@ -97,18 +107,12 @@ def wasserstein_cost(
     # 2. finite-to-diagonal (a side)
     if matching.a_to_diagonal.shape[0] > 0:
         ia = torch.from_numpy(matching.a_to_diagonal).to(device).long()
-        pts = dgm_a[ia]
-        mid = ((pts[:, 0] + pts[:, 1]) / 2.0).detach()
-        diag_proj = torch.stack([mid, mid], dim=1)
-        total = total + torch.sum(_pair_dist(pts, diag_proj) ** wasserstein_q)
+        total = total + torch.sum(_diag_dist(dgm_a[ia]) ** wasserstein_q)
 
     # 3. finite-to-diagonal (b side)
     if matching.b_to_diagonal.shape[0] > 0:
         ib = torch.from_numpy(matching.b_to_diagonal).to(device).long()
-        pts = dgm_b[ib]
-        mid = ((pts[:, 0] + pts[:, 1]) / 2.0).detach()
-        diag_proj = torch.stack([mid, mid], dim=1)
-        total = total + torch.sum(_pair_dist(pts, diag_proj) ** wasserstein_q)
+        total = total + torch.sum(_diag_dist(dgm_b[ib]) ** wasserstein_q)
 
     # 4. essentials, per family — the shared infinite coord contributes 0
     # to the ground metric for any internal_p, so cost is just

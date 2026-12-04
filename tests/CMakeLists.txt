@@ -74,6 +74,7 @@ else()
     foreach(NAME IN ITEMS
             alpha-diff
             apparent
+            api-audit-bugfixes
             api-cells
             api-col-repr
             api-common

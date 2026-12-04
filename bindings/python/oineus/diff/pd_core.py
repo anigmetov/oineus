@@ -160,6 +160,9 @@ def pd_forward(under_fil, values_np, *, dualize, method, dims_to_backprop,
     (strings, None) -- they are resolved here, so the jax re-reduce path can
     replay a PDForward's stored fields directly.
     """
+    # fail here, not in backward (never reached in eval mode)
+    if method not in ("dgm-loss", "crit-sets"):
+        raise ValueError(f"gradient_method must be 'dgm-loss' or 'crit-sets', got {method!r}")
     if dualize is None:
         dualize = default_dualize_for_filtration(under_fil)
 

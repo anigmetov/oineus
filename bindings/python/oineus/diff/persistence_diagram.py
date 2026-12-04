@@ -133,7 +133,7 @@ class PersistenceDiagrams:
 
     @property
     def max_dim(self) -> int:
-        return max(self._diagrams.keys())
+        return max(self._diagrams.keys(), default=-1)
 
 
 def persistence_diagram(
