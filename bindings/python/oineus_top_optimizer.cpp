@@ -179,6 +179,9 @@ void init_oineus_top_optimizer_class(nb::module_& m, std::string opt_name, std::
                        oin_real internal_p)
                         -> std::variant<IndicesValues,
                             std::pair<IndicesValues, oin_real>> {
+                        // Python spells L_inf as inf; Hera spells it -1
+                        if (std::isinf(internal_p))
+                            internal_p = hera::get_infinity<oin_real>();
                         if (return_wasserstein_distance)
                             return opt.match_and_distance(template_dgm, d,
                                 wasserstein_q, wasserstein_delta, dualize,
@@ -197,8 +200,17 @@ void init_oineus_top_optimizer_class(nb::module_& m, std::string opt_name, std::
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "return target from Wasserstein matching"
             )
-            .def_prop_ro("homology_decomposition", &TopologyOptimizer::get_homology_decompostion)
-            .def_prop_ro("cohomology_decomposition", &TopologyOptimizer::get_cohomology_decompostion)
+            // AttributeError (not RuntimeError) while unbuilt, so hasattr/getattr(..., default) work
+            .def_prop_ro("homology_decomposition", [](const TopologyOptimizer& opt) {
+                    if (not opt.is_hom_built())
+                        throw nb::attribute_error("homology_decomposition unavailable; call ensure_hom_built() or ensure_hom_reduced() first");
+                    return opt.get_homology_decompostion();
+                })
+            .def_prop_ro("cohomology_decomposition", [](const TopologyOptimizer& opt) {
+                    if (not opt.is_coh_built())
+                        throw nb::attribute_error("cohomology_decomposition unavailable; call ensure_coh_built() or ensure_coh_reduced() first");
+                    return opt.get_cohomology_decompostion();
+                })
             // Mutable references to the internal decompositions, used by
             // the partial-U wiring in oineus.diff.persistence_diagram (so
             // it can call decmp.compute_partial_u_from_v_1 or
@@ -233,8 +245,8 @@ void init_oineus_top_optimizer_class(nb::module_& m, std::string opt_name, std::
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
             .def("increase_death", nb::overload_cast<size_t>(&TopologyOptimizer::increase_death, nb::const_), nb::arg("negative_simplex_idx"), "return critical set for increasing death to inf")
             .def("decrease_death", nb::overload_cast<size_t>(&TopologyOptimizer::decrease_death, nb::const_), nb::arg("negative_simplex_idx"), "return critical set for decreasing death to -inf")
-            .def("increase_birth", nb::overload_cast<size_t>(&TopologyOptimizer::increase_birth, nb::const_), nb::arg("negative_simplex_idx"), "return critical set for increasing birth to inf")
-            .def("decrease_birth", nb::overload_cast<size_t>(&TopologyOptimizer::decrease_birth, nb::const_), nb::arg("negative_simplex_idx"), "return critical set for decreasing birth to -inf")
+            .def("increase_birth", nb::overload_cast<size_t>(&TopologyOptimizer::increase_birth, nb::const_), nb::arg("positive_simplex_idx"), "return critical set for increasing birth to inf")
+            .def("decrease_birth", nb::overload_cast<size_t>(&TopologyOptimizer::decrease_birth, nb::const_), nb::arg("positive_simplex_idx"), "return critical set for decreasing birth to -inf")
             .def("combine_loss", static_cast<IndicesValues (TopologyOptimizer::*)(const CriticalSets&, ConflictStrategy)>(&TopologyOptimizer::combine_loss),
                     nb::arg("critical_sets"),
                     nb::arg("strategy"),
@@ -380,7 +392,8 @@ void register_oineus_top_optimizer(nb::module_& m, bool reg_indep)
                 nb::arg("included_filtration"),
                 nb::arg("containing_filtration"),
                 nb::arg("dim")=static_cast<dim_type>(-1),
-                nb::arg("n_threads")=1);
+                nb::arg("n_threads")=1,
+                nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>());
     });
 }
 

@@ -132,10 +132,11 @@ public:
 
         friend std::ostream& operator<<(std::ostream& out, const IndicesValues& iv)
         {
-            out << "IndicesValue(indices=";
+            out << "IndicesValues(indices=";
             out << container_to_string(iv.indices);
             out << ", values=";
             out << container_to_string(iv.values);
+            out << ")";
             return out;
         }
 

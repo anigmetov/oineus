@@ -43,7 +43,13 @@ namespace oineus {
                 :birth(b), death(d), birth_index(b_i), death_index(d_i), birth_index_unsorted(b_i_us), death_index_unsorted(d_i_us) { };
 
         T persistence() const { return std::abs(death - birth); }
-        size_t index_persistence() const { return std::abs(static_cast<long>(death_index) - static_cast<long>(birth_index)); }
+        // k_invalid_index for an essential point (or a point without indices)
+        size_t index_persistence() const
+        {
+            if (birth_index == k_invalid_index or death_index == k_invalid_index)
+                return k_invalid_index;
+            return death_index > birth_index ? death_index - birth_index : birth_index - death_index;
+        }
 
         T& operator[](int index)
         {
@@ -65,7 +71,14 @@ namespace oineus {
 
         // if we want indices, T will be integral and won't have infinity;
         // then lowest and max will be used to represent points at infinity
-        static bool is_minus_inf(T x) { return x == minus_inf(); }
+        // unsigned (index) diagrams have no -inf: lowest() is 0, a valid index
+        static bool is_minus_inf(T x)
+        {
+            if constexpr (std::is_unsigned_v<T>)
+                return false;
+            else
+                return x == minus_inf();
+        }
         static bool is_plus_inf(T x) { return x == plus_inf(); }
 
         static constexpr T plus_inf()

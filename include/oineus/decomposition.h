@@ -2209,6 +2209,9 @@ namespace oineus {
     int VRUDecomposition<Int>::is_column_elz(size_t col_idx) const
     {
         assert(has_matrix_v());
+        // reads the at-rest r_data/v_data: a kept-working decomposition
+        // (TopologyOptimizer's fused reduce) has them empty until materialized
+        ensure_materialized_();
         bool is_death = not is_R_column_zero(col_idx);
         for(auto row_idx : v_data[col_idx]) {
             if (row_idx == static_cast<Int>(col_idx))
@@ -2230,6 +2233,7 @@ namespace oineus {
         if (not has_matrix_v()) {
             throw std::runtime_error("VRUDecomposition: cannot check ELZ without V matrix");
         }
+        ensure_materialized_();
 
         size_t n_cols = r_data.size();
 
@@ -2284,6 +2288,7 @@ namespace oineus {
         if (not has_matrix_v()) {
             throw std::runtime_error("VRUDecomposition: cannot check ELZ without V matrix");
         }
+        ensure_materialized_();
 
         auto _dim = _dim_from_dim(dim);
 
@@ -3582,6 +3587,13 @@ namespace oineus {
     bool VRUDecomposition<Int>::is_reduced_consistent() const
     {
         require_factorization_valid_("is_reduced_consistent");
+        // a kept-working decomposition has r_data/v_data empty until materialized
+        // (the check below was vacuously true on it); fused reduces hold no D,
+        // the diagram-only one not even R
+        ensure_materialized_();
+        if (is_pivots_only() or (d_data.empty() and not r_data.empty()))
+            throw std::runtime_error("is_reduced_consistent: this decomposition does not hold R and D "
+                                     "(fused reduce); use Decomposition(fil) + reduce() to check D V == R");
         using ST = SimpleSparseMatrixTraits<Int, 2>;
         if (not is_matrix_reduced(r_data))
             return false;

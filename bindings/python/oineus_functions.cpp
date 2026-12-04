@@ -402,7 +402,8 @@ void register_oineus_functions(nb::module_& m, bool reg_indep)
         m.def("get_permutation", &oin::targets_to_permutation<Cell, oin_real>);
         m.def("get_permutation_dtv", &oin::targets_to_permutation_dtv<Cell, oin_real>);
         m.def("compute_relative_diagrams", &compute_relative_diagrams<Cell, oin_real>,
-                nb::arg("fil"), nb::arg("rel"), nb::arg("include_inf_points")=true);
+                nb::arg("fil"), nb::arg("rel"), nb::arg("include_inf_points")=true,
+                nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>());
     });
 
     // ---- everything below is double-only (Hera distances / matchings / Frechet +

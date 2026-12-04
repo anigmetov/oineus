@@ -41,7 +41,16 @@ void register_oineus_diagram(nb::module_& m, bool reg_indep)
             .def_rw("birth_index", &DgmPoint::birth_index)
             .def_rw("death_index", &DgmPoint::death_index)
             .def_prop_ro("persistence", &DgmPoint::persistence)
-            .def_prop_ro("index_persistence", &DgmPoint::index_persistence)
+            // None for a point without indices (e.g. DiagramPoint(b, d)), inf for an
+            // essential point -- not the size_t sentinel
+            .def_prop_ro("index_persistence", [](const DgmPoint& p) -> nb::object {
+                if (p.birth_index == oin::k_invalid_index)
+                    return nb::none();
+                const size_t ip = p.index_persistence();
+                if (ip == oin::k_invalid_index)
+                    return nb::float_(std::numeric_limits<double>::infinity());
+                return nb::int_(ip);
+            })
             .def("is_diagonal", &DgmPoint::is_diagonal)
             .def("is_inf", &DgmPoint::is_inf)
             .def("__getitem__", [](const DgmPoint& p, int i) { return p[i]; })
@@ -71,11 +80,21 @@ void register_oineus_diagram(nb::module_& m, bool reg_indep)
     // Diagrams<size_t>::Point is Real-independent -- register it once (default real)
     if (reg_indep)
     nb::class_<IndexDgmPoint>(m, index_dgm_point_name.c_str())
-            .def(nb::init<size_t, size_t>())
-            .def_rw("birth", &IndexDgmPoint::birth)
-            .def_rw("death", &IndexDgmPoint::death)
-            .def_prop_ro("persistence", [](const IndexDgmPoint& p)
-                 { return std::abs(static_cast<long long>(p.birth) - static_cast<long long>(p.death)); })
+            // birth/death ARE indices here: mirror them into the index fields, as
+            // index_diagram_in_dimension does, so the two compare equal
+            .def("__init__", [](IndexDgmPoint* p, size_t birth, size_t death) {
+                    new (p) IndexDgmPoint(birth, death, birth, death);
+                }, nb::arg("birth"), nb::arg("death"))
+            // setters keep the mirrored index fields in sync (equality/hash read them)
+            .def_prop_rw("birth", [](const IndexDgmPoint& p) { return p.birth; },
+                    [](IndexDgmPoint& p, size_t b) { p.birth = p.birth_index = b; })
+            .def_prop_rw("death", [](const IndexDgmPoint& p) { return p.death; },
+                    [](IndexDgmPoint& p, size_t d) { p.death = p.death_index = d; })
+            .def_prop_ro("persistence", [](const IndexDgmPoint& p) -> nb::object {
+                if (p.is_inf())
+                    return nb::float_(std::numeric_limits<double>::infinity());
+                return nb::int_(p.death > p.birth ? p.death - p.birth : p.birth - p.death);
+            })
             .def("__getitem__", [](const IndexDgmPoint& p, int i) { return p[i]; })
             .def("__hash__", [](const IndexDgmPoint& p) { return std::hash<IndexDgmPoint>()(p); })
             .def(nb::self == nb::self)

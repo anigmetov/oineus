@@ -197,7 +197,7 @@ void init_oineus_common(nb::module_& m)
             "itself after a run and can be shared between reductions.")
             .def(nb::init<>())
             .def("__init__",
-                [apparent_from_py](ReductionParams* p, int n_threads, int chunk_size, bool use_clearing, bool compute_v, bool compute_u, std::vector<dim_type> dims_to_restore_elz, oin::ColumnRepr col_repr, bool verbose, std::optional<bool> use_apparent_pairs) {
+                [apparent_from_py](ReductionParams* p, int n_threads, int chunk_size, bool use_clearing, bool compute_v, bool compute_u, std::vector<dim_type> dims_to_restore_elz, oin::ColumnRepr col_repr, bool verbose, std::optional<bool> use_apparent_pairs, bool sanity_check) {
                     new (p) ReductionParams();
                     p->n_threads = n_threads;
                     p->advanced.chunk_size = chunk_size;
@@ -208,7 +208,8 @@ void init_oineus_common(nb::module_& m)
                     p->advanced.col_repr = col_repr;
                     p->verbose = verbose;
                     p->use_apparent_pairs = apparent_from_py(use_apparent_pairs);
-                }, nb::arg("n_threads")=def_rp.n_threads, nb::arg("chunk_size")=def_rp.advanced.chunk_size, nb::arg("use_clearing")=def_rp.use_clearing, nb::arg("compute_v")=def_rp.compute_v, nb::arg("compute_u")=def_rp.compute_u, nb::arg("dims_to_restore_elz")=def_rp.advanced.dims_to_restore_elz, nb::arg("col_repr")=def_rp.advanced.col_repr, nb::arg("verbose")=def_rp.verbose, nb::arg("use_apparent_pairs").none()=nb::none())
+                    p->sanity_check = sanity_check;
+                }, nb::arg("n_threads")=def_rp.n_threads, nb::arg("chunk_size")=def_rp.advanced.chunk_size, nb::arg("use_clearing")=def_rp.use_clearing, nb::arg("compute_v")=def_rp.compute_v, nb::arg("compute_u")=def_rp.compute_u, nb::arg("dims_to_restore_elz")=def_rp.advanced.dims_to_restore_elz, nb::arg("col_repr")=def_rp.advanced.col_repr, nb::arg("verbose")=def_rp.verbose, nb::arg("use_apparent_pairs").none()=nb::none(), nb::arg("sanity_check")=def_rp.sanity_check)
             .def_rw("n_threads", &ReductionParams::n_threads)
             .def_rw("use_clearing", &ReductionParams::use_clearing)
             .def_rw("compute_v", &ReductionParams::compute_v,
@@ -241,14 +242,14 @@ void init_oineus_common(nb::module_& m)
                     [](ReductionParams& p, bool value) { p.sanity_check = value; },
                     "Deprecated alias for sanity_check.")
             // timing outputs moved off the params: fail loudly with a pointer to the
-            // new location instead of an AttributeError
+            // new location; AttributeError (not RuntimeError) so hasattr still works
             .def_prop_ro("elapsed", [](const ReductionParams&) -> double {
-                    throw std::runtime_error("ReductionParams.elapsed was removed: reduce() no longer "
+                    throw nb::attribute_error("ReductionParams.elapsed was removed: reduce() no longer "
                             "writes timings back into the params. Read dcmp.timings.total (or the "
                             "per-phase fields of dcmp.timings) on the reduced Decomposition instead.");
                 })
             .def_prop_ro("timings", [](const ReductionParams&) -> ReductionTimings {
-                    throw std::runtime_error("ReductionParams.timings was removed: reduce() no longer "
+                    throw nb::attribute_error("ReductionParams.timings was removed: reduce() no longer "
                             "writes timings back into the params. Read dcmp.timings on the reduced "
                             "Decomposition instead.");
                 })

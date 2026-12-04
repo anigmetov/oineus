@@ -409,17 +409,23 @@ void register_oineus_cells(nb::module_& m, bool reg_indep)
             .def("__repr__", [](const Grid_##DIM##D& g) { std::stringstream ss; ss << g; return ss.str(); }) \
             .def("__str__", [](const Grid_##DIM##D& g) { std::stringstream ss; ss << g; return ss.str(); }) \
             .def("cube_filtration", &Grid_##DIM##D::cube_filtration, \
-                  nb::arg("max_dim") = DIM, nb::arg("negate") = false, nb::arg("n_threads") = 1) \
+                  nb::arg("max_dim") = DIM, nb::arg("negate") = false, nb::arg("n_threads") = 1, \
+                  nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>()) \
             .def("cube_filtration_and_critical_indices", &Grid_##DIM##D::cube_filtration_and_critical_indices, \
-                  nb::arg("max_dim") = DIM, nb::arg("negate") = false, nb::arg("n_threads") = 1) \
+                  nb::arg("max_dim") = DIM, nb::arg("negate") = false, nb::arg("n_threads") = 1, \
+                  nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>()) \
             .def("freudenthal_filtration", &Grid_##DIM##D::freudenthal_filtration, \
-                  nb::arg("max_dim") = DIM, nb::arg("negate") = false, nb::arg("n_threads") = 1) \
+                  nb::arg("max_dim") = DIM, nb::arg("negate") = false, nb::arg("n_threads") = 1, \
+                  nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>()) \
             .def("freudenthal_filtration_and_critical_vertices", &Grid_##DIM##D::freudenthal_filtration_and_critical_vertices, \
-                  nb::arg("max_dim") = DIM, nb::arg("negate") = false, nb::arg("n_threads") = 1) \
+                  nb::arg("max_dim") = DIM, nb::arg("negate") = false, nb::arg("n_threads") = 1, \
+                  nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>()) \
             .def("freudenthal_filtration_slim", &Grid_##DIM##D::freudenthal_filtration_slim, \
-                  nb::arg("max_dim") = DIM, nb::arg("negate") = false, nb::arg("n_threads") = 1) \
+                  nb::arg("max_dim") = DIM, nb::arg("negate") = false, nb::arg("n_threads") = 1, \
+                  nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>()) \
             .def("freudenthal_filtration_and_critical_vertices_slim", &Grid_##DIM##D::freudenthal_filtration_and_critical_vertices_slim, \
-                  nb::arg("max_dim") = DIM, nb::arg("negate") = false, nb::arg("n_threads") = 1) \
+                  nb::arg("max_dim") = DIM, nb::arg("negate") = false, nb::arg("n_threads") = 1, \
+                  nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>()) \
 
 
     BIND_GRID(1);

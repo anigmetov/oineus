@@ -298,10 +298,11 @@ def test_reduce_timings_on_decomposition():
     assert dcmp.timings.total >= dcmp.timings.reduce
 
     # the removed params outputs must fail loudly, pointing at dcmp.timings
-    with pytest.raises(RuntimeError, match="dcmp.timings"):
+    with pytest.raises(AttributeError, match="dcmp.timings"):
         _ = p.timings
-    with pytest.raises(RuntimeError, match="dcmp.timings"):
+    with pytest.raises(AttributeError, match="dcmp.timings"):
         _ = p.elapsed
+    assert not hasattr(p, "timings") and not hasattr(p, "elapsed")
 
 
 def test_reduce_kwargs_equivalent_to_params():

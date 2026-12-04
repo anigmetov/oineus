@@ -431,10 +431,10 @@ public:
             CALI_MARK_END("dcmp_cok");
         }
 
-        if (params_.verbose and params_.sanity_check) {
-            std::cerr << "starting sanity check..." << std::endl;
+        if (params_.sanity_check) {
+            if (params_.verbose) std::cerr << "starting sanity check..." << std::endl;
             sanity_check();
-            std::cerr << "sanity check OK" << std::endl;
+            if (params_.verbose) std::cerr << "sanity check OK" << std::endl;
         }
 
 
@@ -463,7 +463,7 @@ public:
                 }
             }
         }
-        std::cerr << "condition (i) ok" << std::endl;
+        if (params_.verbose) std::cerr << "condition (i) ok" << std::endl;
 
         if (params_.codomain) {
             for(size_t r_f_idx = 0; r_f_idx < R_f.size(); ++r_f_idx) {
@@ -502,7 +502,8 @@ public:
                     }
                 }
 
-                if (not is_zero(R_g[sigma_L_idx]) and is_zero(R_f[index_in_K])) {
+                // (vi) reads R_ker, which exists only when the kernel was computed
+                if (params_.kernel and not is_zero(R_g[sigma_L_idx]) and is_zero(R_f[index_in_K])) {
                     size_t low_ker = low(R_ker[K_to_ker_column_index_.at(index_in_K)]);
                     if (low_ker < fil_L_.size()) {
 //                        IC(sigma_L_idx, index_in_K, low_ker, fil_L_.size(), fil_K_.size());
@@ -529,7 +530,7 @@ public:
                 }
             }
         }
-        std::cerr << "condition (v) ok" << std::endl;
+        if (params_.verbose) std::cerr << "condition (v) ok" << std::endl;
     }
 
     void generate_ker_diagrams(bool inf_points = true)
@@ -811,7 +812,7 @@ public:
     const Dgms& get_codomain_diagrams() const
     {
         if (not params_.codomain)
-            throw std::runtime_error("codomain diagrams were not computed because params.cokernel was false in constructor");
+            throw std::runtime_error("codomain diagrams were not computed because params.codomain was false in constructor");
         return cod_diagrams_;
     }
 

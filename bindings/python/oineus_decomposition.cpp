@@ -44,6 +44,20 @@ static void require_d_data(const Decomposition& self, const char* what)
                 "Decomposition(fil, dualize) constructor, which stores it.");
 }
 
+// Run a read-only query with the GIL released (+ Ctrl-C). The query may lazily
+// materialize R/V from a kept working form (a const_cast mutation, see
+// ensure_materialized_): do that first, while still holding the GIL, so two
+// Python threads querying the same decomposition cannot race on it.
+// Declaration order matters: ~SignalGuard must run after the GIL is reacquired.
+template<class Decomposition, class F>
+static auto materialize_then_release_gil(const Decomposition& self, F&& query)
+{
+    self.ensure_materialized_();
+    oineus_python::SignalGuard signal_guard;
+    nb::gil_scoped_release release;
+    return query();
+}
+
 template<class Decomposition>
 static void require_u_matrix(const Decomposition& self, const char* what)
 {
@@ -416,8 +430,9 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
                     nb::arg("d"), nb::arg("n_rows"), nb::arg("dualize")=false, nb::arg("skip_check")=false)
             // Fast deep copy at C++ speed (the copy constructor), unlike a
             // pickle-backed copy.deepcopy that round-trips through Python lists.
-            .def("clone", [](const Decomposition& self) { return Decomposition(self); },
-                    nb::call_guard<nb::gil_scoped_release>())
+            .def("clone", [](const Decomposition& self) {
+                    return materialize_then_release_gil(self, [&] { return Decomposition(self); });
+                })
             .def_prop_rw("r_data",
                     [](Decomposition& self) -> const typename Decomposition::MatrixData& {
                         self.require_factorization_valid_("r_data");
@@ -548,14 +563,29 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
                     "e.g. from Filtration.star_closure). Updates the barcode and representative "
                     "cycles minimally; survivors keep filtration order, matching "
                     "Filtration.without_cells. Homology only.")
-            .def("is_reduced_consistent", &Decomposition::is_reduced_consistent,
-                    nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
+            .def("is_reduced_consistent", [](const Decomposition& self) {
+                    return materialize_then_release_gil(self, [&] { return self.is_reduced_consistent(); });
+                },
                     "True if R is reduced and D V == R (does not require V upper-triangular).")
-            .def("is_elz", &Decomposition::is_elz, nb::arg("n_threads")=8)
-            .def("n_elz_violators", &Decomposition::n_elz_violators, nb::arg("n_threads")=8)
-            .def("n_elz_violators_in_dim", &Decomposition::n_elz_violators_in_dim, nb::arg("dim"), nb::arg("n_threads")=8)
-            .def("is_column_elz", &Decomposition::is_column_elz, nb::arg("column_idx"))
-            .def("restore_elz", &Decomposition::restore_elz, nb::arg("dim")=oin::k_invalid_index, nb::arg("v_only")=false, nb::arg("verbose")=false, nb::arg("n_threads")=1)
+            .def("is_elz", [](const Decomposition& self, int n_threads) {
+                    return materialize_then_release_gil(self, [&] { return self.is_elz(n_threads); });
+                }, nb::arg("n_threads")=8)
+            .def("n_elz_violators", [](const Decomposition& self, int n_threads) {
+                    return materialize_then_release_gil(self, [&] { return self.n_elz_violators(n_threads); });
+                }, nb::arg("n_threads")=8)
+            .def("n_elz_violators_in_dim", [](const Decomposition& self, oin::dim_type dim, int n_threads) {
+                    return materialize_then_release_gil(self, [&] { return self.n_elz_violators_in_dim(dim, n_threads); });
+                }, nb::arg("dim"), nb::arg("n_threads")=8)
+            // cheap per-column query: keeps the GIL (so its lazy materialization is
+            // serialized); validates its input, the C++ only asserts
+            .def("is_column_elz", [](const Decomposition& self, size_t column_idx) {
+                    if (not self.has_matrix_v())
+                        throw std::runtime_error("VRUDecomposition: cannot check ELZ without V matrix");
+                    if (column_idx >= self.size())
+                        throw nb::index_error("is_column_elz: column_idx out of range");
+                    return self.is_column_elz(column_idx);
+                }, nb::arg("column_idx"))
+            .def("restore_elz", &Decomposition::restore_elz, nb::arg("dim")=oin::k_invalid_index, nb::arg("v_only")=false, nb::arg("verbose")=false, nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
             .def("restore_elz_columns", &Decomposition::restore_elz_columns,
                     nb::arg("indices"), nb::arg("n_threads")=1,
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
@@ -564,8 +594,8 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
                     "Duplicates are ignored; an empty request is a no-op. Repeated calls are idempotent. "
                     "Requires a reduced, valid R = D V factorization with V retained. "
                     "Any change discards cached U; dimension-wide restoration flags are not promoted.")
-            .def("compute_u_from_v", &Decomposition::compute_u_from_v, nb::arg("dim")=oin::k_invalid_index, nb::arg("n_threads")=1, nb::arg("verbose")=false)
-            .def("compute_u_from_v_1", &Decomposition::compute_u_from_v_1, nb::arg("dim")=oin::k_invalid_index, nb::arg("n_threads")=1, nb::arg("verbose")=false);
+            .def("compute_u_from_v", &Decomposition::compute_u_from_v, nb::arg("dim")=oin::k_invalid_index, nb::arg("n_threads")=1, nb::arg("verbose")=false, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
+            .def("compute_u_from_v_1", &Decomposition::compute_u_from_v_1, nb::arg("dim")=oin::k_invalid_index, nb::arg("n_threads")=1, nb::arg("verbose")=false, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>());
 
     // Real-DEPENDENT row-form U + densify methods: value_at reads the filtration's
     // Real-typed values, so these are added on every pass (not under reg_indep).
