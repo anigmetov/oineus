@@ -1385,9 +1385,16 @@ def _vr_packed_word_suffix(n_points, max_dim):
 
 
 def _packed_bits(n_points):
-    # bits per packed vertex field == C++ oin::packed_vertex_bits(n_points);
-    # passed to the packed array builders so they skip a full max-id scan.
+    # minimal bits per packed vertex field == C++ oin::packed_vertex_bits(n_points);
+    # decides whether a packed word fits at all
     return max(1, (int(n_points) - 1).bit_length())
+
+
+def _filled_packed_bits(suffix, max_dim):
+    # bits per field the builders actually use == C++ oin::filled_vertex_bits: the word
+    # ("64" / "128") split evenly between max_dim + 1 fields, capped at 63. Passed to the
+    # packed array builders so they skip a full max-id scan.
+    return min(int(suffix) // (int(max_dim) + 1), 63)
 
 
 def vr_filtration(data: np.ndarray,
@@ -1635,9 +1642,9 @@ def compute_relative_diagrams(fil, rel, include_inf_points=True, vertex_map=None
     the same cell type and Real dtype.
 
     Cells of rel are found in fil by their vertex sets, so rel may pack its cells
-    differently from fil within the same cell type (e.g. bit-packed on fewer
-    points, with narrower fields; 64- and 128-bit packed filtrations are
-    different cell types). Grid filtrations must be on the same grid.
+    differently from fil within the same cell type (e.g. bit-packed with a
+    different field width; 64- and 128-bit packed filtrations are different
+    cell types). Grid filtrations must be on the same grid.
     vertex_map relabels rel's vertices for simplicial filtrations (including
     Freudenthal filtrations on different grids): rel's vertex v is fil's
     vertex vertex_map[v]. None means the identity."""
@@ -1884,7 +1891,7 @@ def alpha_filtration(points: np.ndarray,
                 # bits passed directly (skips the C++ max-id scan); diode rows are
                 # not vertex-sorted, so assume_sorted stays False.
                 fil = getattr(sub, "_filtration_from_arrays_packed" + suffix)(
-                    verts_by_dim, vals_by_dim, n_threads=n_threads, bits=_packed_bits(points.shape[0]))
+                    verts_by_dim, vals_by_dim, n_threads=n_threads, bits=_filled_packed_bits(suffix, points.shape[1]))
             else:
                 fil = sub._filtration_from_arrays(verts_by_dim, vals_by_dim, n_threads=n_threads)
             fil.kind = _oineus.FiltrationKind.Alpha
@@ -1939,7 +1946,7 @@ def _delaunay_combinatorics(points: np.ndarray, exact: bool=False, packed: bool=
         suffix = _vr_packed_word_suffix(points.shape[0], points.shape[1]) if packed else None
         if suffix is not None:
             return getattr(sub, "_filtration_from_arrays_packed" + suffix)(
-                verts_by_dim, None, n_threads=n_threads, bits=_packed_bits(points.shape[0]))
+                verts_by_dim, None, n_threads=n_threads, bits=_filled_packed_bits(suffix, points.shape[1]))
         return sub._filtration_from_arrays(verts_by_dim, None, n_threads=n_threads)
     return alpha_filtration(points, exact=exact, packed=packed, n_threads=n_threads)
 
@@ -2270,7 +2277,7 @@ def _periodic_delaunay_combinatorics(points: np.ndarray,
             vertices_by_dim,
             placeholder_values,
             n_threads=n_threads,
-            bits=_packed_bits(points.shape[0]),
+            bits=_filled_packed_bits(suffix, points.shape[1]),
         )
     else:
         filtration = sub._filtration_from_arrays(
@@ -2357,8 +2364,8 @@ def compute_kernel_image_cokernel_reduction(K, L, params=None, reduction_params=
     L must be a subcomplex of K whose values are K's values restricted to L
     (checked only if params.check_shared_values is set). Cells of L are found in
     K by their vertex sets, so L may pack its cells differently from K within
-    the same cell type (e.g. bit-packed on fewer points, with narrower fields;
-    64- and 128-bit packed filtrations are different cell types). vertex_map
+    the same cell type (e.g. bit-packed with a different field width; 64- and
+    128-bit packed filtrations are different cell types). vertex_map
     relabels L's vertices for simplicial filtrations: L's vertex v is K's vertex
     vertex_map[v]; None means the identity, i.e. L's points must be the first
     points of K's. Grid filtrations must be on the same grid, except that a

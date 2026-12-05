@@ -575,7 +575,8 @@ compute_relative_diagrams(const oineus::Filtration<Cell, Real>& fil, const oineu
     using Int = typename Cell::Int;
 
     // the relative cells, as uids of fil's encoding: rel may encode the same cells
-    // differently (e.g. bit-packed on fewer points), so match them by vertex set
+    // differently (e.g. bit-packed with a different field width), so match them by
+    // vertex set
     const std::vector<Int> rel_in_fil = oineus::map_sorted_ids(relative, fil, vertex_map);
     typename Cell::UidSet relative_;
     for(size_t i = 0; i < rel_in_fil.size(); ++i) {

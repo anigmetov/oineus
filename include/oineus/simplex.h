@@ -473,8 +473,9 @@ template<class Int> struct VertexIdsIndependentOfGeometry<Fat<Int>> : std::true_
 namespace std {
 
 // Simplex<Int>::UidHasher = std::hash<Uid> needs std::hash for __int128 when
-// Uid is __int128 (packed encodings). libc++ provides it as a non-standard
-// extension. libstdc++ provides it in two cases, and defining ours on top then
+// Uid is __int128 (the fat encoding; hash<Simplex> also hashes 128-bit packed
+// uids with it -- packed indices use PackedWordHash). libc++ provides it as a
+// non-standard extension. libstdc++ provides it in two cases, and defining ours on top then
 // collides (redefinition error):
 //   - GNU mode (-std=gnu++NN): under __GLIBCXX_TYPE_INT_N_0
 //   - strict mode (-std=c++NN) since GCC 16 (_GLIBCXX_RELEASE >= 16): under

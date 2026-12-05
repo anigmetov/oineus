@@ -327,8 +327,8 @@ public:
         }
 
         // Match L's cells in K by vertex set: raw uids when K and L share a geometry and no
-        // vertex_map is given, re-encoding otherwise (e.g. bit-packed L and K built on
-        // different numbers of points pack vertex ids with different field widths).
+        // vertex_map is given, re-encoding otherwise (e.g. bit-packed L and K with different
+        // field widths pack the same vertex ids differently).
         CALI_MARK_BEGIN("sorted_L_to_sorted_K");
         std::vector<Int> L_in_K = map_sorted_ids(fil_L_, fil_K_, vertex_map, params_.n_threads);
         CALI_MARK_END("sorted_L_to_sorted_K");

@@ -357,10 +357,9 @@ def mixup_barcodes_of_filtrations(K, L, max_dim=None, n_threads=1):
     K, L: oineus filtrations of the same cell type, with L a subcomplex of K
     (every cell of L is present in K, matched by vertex set) carrying the
     same filtration values on shared cells (automatic for the point-cloud
-    facade mixup_barcodes). Bit-packed K and L may use different field
-    widths, e.g. VR filtrations built on different numbers of points, as
-    long as both use the same word (64- and 128-bit packed filtrations are
-    different cell types).
+    facade mixup_barcodes). Bit-packed K and L must use the same word (64-
+    and 128-bit packed filtrations are different cell types); their field
+    widths may differ.
 
     max_dim: largest homological degree to report; default K.max_dim - 1
     (bars in degree K.max_dim cannot die for lack of higher cells).

@@ -135,10 +135,16 @@ def test_packed_vr_uid_foreign_vertex_not_misidentified():
     uid32 = next(fat.cell(i).uid for i in range(fat.size())
                  if list(fat.cell(i).vertices) == [32])
 
-    # tight cluster so every pairwise edge (incl. {0,1}) is present in the packed filtration
+    # tight cluster so every pairwise edge (incl. {0,1}) is present in the packed filtration.
+    # The builders fill the word (21 bits here), so rebuild it with the minimal 5-bit fields
+    # an older filtration or pickle has, which is where the spill can happen.
     tight = np.ascontiguousarray(np.random.default_rng(1).random((22, 3)) * 0.001)
     fp = oin.vr_filtration(tight, max_dim=2, max_diameter=10.0, packed=True)
     assert type(fp).__name__ == "_PackedSimplexFiltration_64"
+    state = list(fp.__getstate__())
+    state[-1] = 5
+    fp = type(fp).__new__(type(fp))
+    fp.__setstate__(tuple(state))
     assert all(fp.cell(i).uid != uid32 for i in range(fp.size()))  # {32} genuinely absent
     with pytest.raises((IndexError, KeyError)):
         fp.sorted_id_by_uid(uid32)

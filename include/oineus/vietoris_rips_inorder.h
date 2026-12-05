@@ -633,10 +633,11 @@ auto get_vr_filtration_and_critical_edges_inorder(
 
 // ---- Packed (bit-packed) VR builders. Same VRE enumeration, but each stored cell is
 // a Simplex<Int, BitPacked<Int,Word>> whose sorted vertex ids are packed into one Word
-// (bits = ceil(log2(n_points)) per field); the shared PackedGeom{bits} is set on the
-// filtration so the (co)boundary can unpack. The caller picks Word via
-// bit_packing_fits<Word>(n_points, max_dim); reduce/diagram are identical to the fat
-// path (BitPacked is HasDirectCoboundary=false -> antitranspose, like the fat Simplex).
+// (bits = filled_vertex_bits: the word split evenly between max_dim + 1 fields); the
+// shared PackedGeom{bits} is set on the filtration so the (co)boundary can unpack. The
+// caller picks Word via bit_packing_fits<Word>(n_points, max_dim); reduce/diagram are
+// identical to the fat path (BitPacked is HasDirectCoboundary=false -> antitranspose,
+// like the fat Simplex).
 // The critical-edge VREdge array is vertex-id pairs, encoding-independent, and stays
 // aligned to the presorted cells exactly as in the fat path.
 template<class Int, class Real, class Word, std::size_t D>
@@ -656,7 +657,7 @@ auto get_vr_filtration_packed_inorder(const std::vector<Point<Real, D>>& points,
         ? std::numeric_limits<Real>::max()
         : max_diameter * max_diameter;
 
-    const int bits = packed_vertex_bits(static_cast<size_t>(points.size()));
+    const int bits = filled_vertex_bits<Word>(points.size(), max_dim);
     std::vector<Cell, JeAllocator<Cell>> simplices;
     std::vector<VREdge<Int>> edges;  // unused
     detail::vre_build<Int, Real, PackedCell>(static_cast<Int>(points.size()), max_dim,
@@ -682,7 +683,7 @@ auto get_vr_filtration_packed_inorder(const DistMatrix<Real>& dm,
     };
     auto compare_to_diameter = [](Real cv) -> Real { return cv; };
 
-    const int bits = packed_vertex_bits(static_cast<size_t>(dm.n_points));
+    const int bits = filled_vertex_bits<Word>(dm.n_points, max_dim);
     std::vector<Cell, JeAllocator<Cell>> simplices;
     std::vector<VREdge<Int>> edges;  // unused
     detail::vre_build<Int, Real, PackedCell>(static_cast<Int>(dm.n_points), max_dim,
@@ -712,7 +713,7 @@ auto get_vr_filtration_and_critical_edges_packed_inorder(
         ? std::numeric_limits<Real>::max()
         : max_diameter * max_diameter;
 
-    const int bits = packed_vertex_bits(static_cast<size_t>(points.size()));
+    const int bits = filled_vertex_bits<Word>(points.size(), max_dim);
     std::vector<Cell, JeAllocator<Cell>> simplices;
     std::vector<VREdge<Int>> edges;
     detail::vre_build<Int, Real, PackedCell>(static_cast<Int>(points.size()), max_dim,
@@ -739,7 +740,7 @@ auto get_vr_filtration_and_critical_edges_packed_inorder(
     };
     auto compare_to_diameter = [](Real cv) -> Real { return cv; };
 
-    const int bits = packed_vertex_bits(static_cast<size_t>(dm.n_points));
+    const int bits = filled_vertex_bits<Word>(dm.n_points, max_dim);
     std::vector<Cell, JeAllocator<Cell>> simplices;
     std::vector<VREdge<Int>> edges;
     detail::vre_build<Int, Real, PackedCell>(static_cast<Int>(dm.n_points), max_dim,

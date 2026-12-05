@@ -1299,8 +1299,9 @@ namespace oineus {
     // is empty. Otherwise each src cell is decoded with src's geometry, its vertex ids are
     // relabelled through vertex_map (src vertex v is dst vertex vertex_map[v]; empty means
     // the identity), and the vertex set is encoded with dst's geometry. This is what makes
-    // bit-packed filtrations on different numbers of points comparable: their raw uids pack
-    // vertex ids into fields of different widths, so a direct comparison aliases cells.
+    // bit-packed filtrations with different field widths comparable (a different max_dim,
+    // or a filtration pickled before the builders filled the word): their raw uids pack
+    // vertex ids differently, so a direct comparison aliases cells.
     //
     // Throws std::invalid_argument for a vertex_map on cells that cannot be decoded (cubes,
     // product cells), for a vertex id with no entry in vertex_map or mapped to a negative id,

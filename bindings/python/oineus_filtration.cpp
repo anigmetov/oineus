@@ -622,10 +622,10 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
                 oineus_python::SignalGuard guard;
                 nb::gil_scoped_release release;
 
-                // bits must hold the largest vertex id. The Python alpha/Delaunay
-                // wrappers know n_points and pass bits directly, skipping this full
-                // O(nnz) scan; bits_arg < 0 means "compute it here" (the safe
-                // default for any other caller).
+                // bits must hold the largest vertex id; the builders fill the word
+                // (filled_vertex_bits). The Python alpha/Delaunay wrappers know n_points
+                // and pass bits directly, skipping this full O(nnz) scan; bits_arg < 0
+                // means "compute it here" (the safe default for any other caller).
                 int bits = bits_arg;
                 if (bits < 0) {
                     oin_int max_id = 0;
@@ -635,7 +635,8 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
                         for (size_t k = 0; k < cnt; ++k)
                             max_id = std::max(max_id, vp[k]);
                     }
-                    bits = oin::packed_vertex_bits(static_cast<size_t>(max_id) + 1);
+                    bits = n_dims == 0 ? 1
+                         : oin::filled_vertex_bits<Word>(static_cast<size_t>(max_id) + 1, n_dims - 1);
                 }
 
                 typename PackedFil::CellVector cells;

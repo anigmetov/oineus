@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <optional>
 #include <ostream>
+#include <stdexcept>
+#include <string>
 #include <vector>
 #include <unordered_set>
 #include <functional>
@@ -17,10 +19,11 @@ namespace oineus {
 
 // Shared geometry for a bit-packed simplicial filtration: just the field width.
 // A Vietoris-Rips / alpha simplex is stored as its sorted vertex ids packed into a
-// single machine word, each id in `bits` bits (bits = ceil(log2(n_points))). The
-// width is the same for every cell, so the Filtration owns one PackedGeom and threads
-// it into the cell's (co)boundary / materialization -- exactly like GridDomain for a
-// cube or FrGeometry for a Freudenthal cell.
+// single machine word, each id in `bits` bits (at least ceil(log2(n_points)); the
+// builders fill the whole word, see filled_vertex_bits). The width is the same for
+// every cell, so the Filtration owns one PackedGeom and threads it into the cell's
+// (co)boundary / materialization -- exactly like GridDomain for a cube or FrGeometry
+// for a Freudenthal cell.
 struct PackedGeom {
     int bits {0};
     bool operator==(const PackedGeom& o) const { return bits == o.bits; }
@@ -54,6 +57,56 @@ inline bool bit_packing_fits(size_t n_points, dim_type top_dim)
     return (static_cast<size_t>(top_dim) + 1) * static_cast<size_t>(b) <= sizeof(Word) * 8;
 }
 
+// Field width the builders use once Word is chosen: the whole word split evenly between
+// the max_dim + 1 fields of a top-dimensional simplex, capped at 63 so a field holds any
+// non-negative Int and its mask never shifts by a full 64-bit word. A packed cell stores
+// the full word anyway, so wider fields cost nothing, and they make filtrations with the
+// same Word and max_dim share one geometry: their raw uids are then directly comparable,
+// whatever their numbers of points. Throws if n_points vertex ids do not fit, i.e. if
+// Word was not chosen with bit_packing_fits.
+template<class Word>
+inline int filled_vertex_bits(size_t n_points, dim_type max_dim)
+{
+    const size_t n_fields = static_cast<size_t>(max_dim) + 1;
+    const int bits = static_cast<int>(std::min<size_t>(8 * sizeof(Word) / n_fields, 63));
+    if (bits < packed_vertex_bits(n_points))
+        throw std::runtime_error("filled_vertex_bits: " + std::to_string(n_points) + " vertex ids do not fit "
+                + std::to_string(n_fields) + " fields of a " + std::to_string(8 * sizeof(Word))
+                + "-bit word; choose the word with bit_packing_fits");
+    return bits;
+}
+
+// Hash of a packed word for the uid -> sorted_id index. std::hash of an integer is the
+// identity on the common standard libraries (libstdc++ hashes unsigned __int128 by its
+// low 64 bits), and a word with filled fields keeps only the smallest vertex ids in its
+// low bits, so cells sharing them would land in the same bucket (libc++ with a
+// power-of-two bucket count) or even get the same hash (128-bit words on libstdc++). The
+// splitmix64 finalizer spreads every bit of the word over the hash.
+struct PackedWordHash {
+    static std::uint64_t mix(std::uint64_t x)
+    {
+        x ^= x >> 30;
+        x *= 0xbf58476d1ce4e5b9ULL;
+        x ^= x >> 27;
+        x *= 0x94d049bb133111ebULL;
+        x ^= x >> 31;
+        return x;
+    }
+
+    // any integer word; one wider than 64 bits has its high half folded in
+    template<class Word>
+    std::size_t operator()(Word w) const noexcept
+    {
+        static_assert(std::is_integral_v<Word> or sizeof(Word) == 16, "PackedWordHash: integer words only");
+        if constexpr (sizeof(Word) > 8) {
+            const auto u = static_cast<unsigned __int128>(w);
+            return static_cast<std::size_t>(mix(static_cast<std::uint64_t>(u) ^ mix(static_cast<std::uint64_t>(u >> 64))));
+        } else {
+            return static_cast<std::size_t>(mix(static_cast<std::uint64_t>(w)));
+        }
+    }
+};
+
 // Bit-packed simplicial cell ENCODING: the sorted vertex ids packed low-to-high into
 // `Word uid_` (field i = the i-th smallest vertex, in PackedGeom::bits bits), plus the
 // stored dimension (the cell concept needs dim() without geometry; storing it also
@@ -73,7 +126,7 @@ struct BitPacked {
     // materialized fat vertex ids (see vertices(geom)); the wrapper exposes this as its
     // IdxVector typedef, though a slim cell stores no vertices
     using IdxVector = std::vector<Int>;
-    using UidHasher = std::hash<Word>;
+    using UidHasher = PackedWordHash;
     using UidSet = std::unordered_set<Uid, UidHasher>;
 
     Word uid_ {0};

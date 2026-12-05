@@ -1,10 +1,13 @@
 """Matching the cells of two filtrations by vertex set.
 
 KICR, relative diagrams, min_filtration and the induced matching find the cells of one
-filtration in another. Raw uids are internal to an encoding: bit-packed VR filtrations on
-different numbers of points pack vertex ids into fields of different widths, so comparing
-their raw uids aliases cells (L's edge [0, 1] at 2 bits is K's vertex [4] at 5 bits). These
-tests check that the packed results now equal the fat ones, the vertex_map relabelling, the
+filtration in another. Raw uids are internal to an encoding: bit-packed filtrations whose
+fields have different widths pack the same vertex ids differently, so comparing their raw
+uids aliases cells (L's edge [0, 1] at 2 bits is K's vertex [4] at 5 bits). The builders
+now fill the whole word, so packed filtrations with the same word and max_dim share a
+width; widths still differ for a different max_dim, and in filtrations pickled before
+that change, which _with_bits reproduces. These
+tests check that the packed results equal the fat ones, the vertex_map relabelling, the
 grid cases, and the error messages.
 """
 import numpy as np
@@ -34,6 +37,42 @@ def _packed_bits(fil):
     return fil.__getstate__()[-1]
 
 
+def _with_bits(fil, bits):
+    # the same packed filtration with another field width, e.g. the minimal one used before
+    # the builders filled the word (old pickles still store it)
+    state = list(fil.__getstate__())
+    state[-1] = bits
+    narrow = type(fil).__new__(type(fil))
+    narrow.__setstate__(tuple(state))
+    return narrow
+
+
+def test_packed_builders_fill_the_word():
+    rng = np.random.default_rng(10)
+    # same word and max_dim -> same field width, whatever the number of points
+    for max_dim, bits in ((0, 63), (1, 32), (2, 21), (3, 16)):
+        small = oin.vr_filtration(rng.random((5, 2)), max_dim=max_dim, max_diameter=1e-9)
+        large = oin.vr_filtration(rng.random((300, 2)), max_dim=max_dim, max_diameter=1e-9)
+        assert type(small).__name__ == type(large).__name__ == "_PackedSimplexFiltration_64"
+        assert _packed_bits(small) == _packed_bits(large) == bits
+    # the 128-bit tier: 100 points need 7 bits, 10 fields of 7 do not fit 64 bits
+    f128 = oin.vr_filtration(rng.random((100, 2)), max_dim=9, max_diameter=1e-9)
+    assert type(f128).__name__ == "_PackedSimplexFiltration_128"
+    assert _packed_bits(f128) == 128 // 10
+    # the packed array builder's default width (no bits passed): filled for the top dim,
+    # and an error, not an overflow, when the ids do not fit
+    verts = [np.array([[0], [1], [2]], dtype=np.int64), np.array([[0, 1], [1, 2]], dtype=np.int64)]
+    assert _packed_bits(oin._oineus._filtration_from_arrays_packed64(verts)) == 32
+    too_big = [np.array([[0], [1 << 40]], dtype=np.int64), np.array([[0, 1 << 40]], dtype=np.int64)]
+    with pytest.raises(RuntimeError, match="do not fit"):
+        oin._oineus._filtration_from_arrays_packed64(too_big)
+    # alpha goes through the packed array builder: 2D Delaunay has 3 fields
+    if oin._HAS_DIODE_ARRAYS:
+        a_small = oin.alpha_filtration(rng.random((10, 2)), packed=True)
+        a_large = oin.alpha_filtration(rng.random((500, 2)), packed=True)
+        assert _packed_bits(a_small) == _packed_bits(a_large) == 64 // 3
+
+
 @pytest.mark.parametrize("n_a,n_b,max_dim", [
     (4, 16, 1),     # the triage repro: 2-bit L, 5-bit K; aliased silently before
     (3, 14, 2),     # 2-bit L, 5-bit K, with triangles
@@ -49,11 +88,17 @@ def test_kicr_packed_on_different_point_counts_matches_fat(n_a, n_b, max_dim):
     L = oin.vr_filtration(A, **kw)
     K = oin.vr_filtration(AB, **kw)
     assert type(L) is type(K)
-    assert _packed_bits(L) != _packed_bits(K)       # the case that used to alias
+    assert _packed_bits(L) == _packed_bits(K)       # filled words: raw uids comparable
 
     L_fat = oin.vr_filtration(A, packed=False, **kw)
     K_fat = oin.vr_filtration(AB, packed=False, **kw)
-    assert _kicr(K, L) == _kicr(K_fat, L_fat)
+    expected = _kicr(K_fat, L_fat)
+    assert _kicr(K, L) == expected
+    # minimal widths, as before filled words: the case that used to alias silently
+    L_narrow, K_narrow = _with_bits(L, oin._packed_bits(n_a)), _with_bits(K, oin._packed_bits(n_a + n_b))
+    assert _packed_bits(L_narrow) != _packed_bits(K_narrow)
+    assert _kicr(K_narrow, L_narrow) == expected
+    assert _kicr(K, L_narrow) == expected
 
 
 def test_kicr_parallel_mapping_matches_serial():
@@ -61,7 +106,8 @@ def test_kicr_parallel_mapping_matches_serial():
     A = rng.random((20, 2))
     AB = np.vstack([A, rng.random((30, 2))])
     kw = dict(max_dim=2, max_diameter=0.4)
-    K, L = oin.vr_filtration(AB, **kw), oin.vr_filtration(A, **kw)
+    # a narrower L, so the parallel mapping decodes and re-encodes instead of comparing raw uids
+    K, L = oin.vr_filtration(AB, **kw), _with_bits(oin.vr_filtration(A, **kw), 5)
     serial = _kicr(K, L)
     params = oin.KICRParams(kernel=True, image=True, cokernel=True, n_threads=4)
     r = oin.compute_kernel_image_cokernel_reduction(K, L, params)
@@ -212,7 +258,7 @@ def test_relative_diagrams_packed_on_different_point_counts():
     rng = np.random.default_rng(6)
     X = rng.random((12, 2))
     kw = dict(max_dim=2, max_diameter=0.6)
-    fil, rel = oin.vr_filtration(X, **kw), oin.vr_filtration(X[:5], **kw)
+    fil, rel = oin.vr_filtration(X, **kw), _with_bits(oin.vr_filtration(X[:5], **kw), 3)
     assert _packed_bits(fil) != _packed_bits(rel)
     fil_fat, rel_fat = oin.vr_filtration(X, packed=False, **kw), oin.vr_filtration(X[:5], packed=False, **kw)
 
