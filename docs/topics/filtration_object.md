@@ -84,7 +84,9 @@ re-building from scratch. The result is itself a filtration with
 
 To keep the subcomplex spanned by a set of vertices, use
 `induced_subfiltration` with a boolean mask indexed by vertex id (one
-entry per vertex id; for builder-made filtrations the ids are 0 .. n-1).
+entry per vertex id up to the largest; for builder-made filtrations the
+ids are 0 .. n-1, except for `cech_filtration(..., vertex_ids=...)`,
+whose ids are the given `vertex_ids`).
 It runs in C++, works on every simplicial and cubical filtration, and
 keeps the filtration's cell encoding:
 
@@ -113,6 +115,11 @@ find a cell of one filtration in another:
 ```{code-block} python
 sorted_id_in_K = K.sorted_id_by_uid(L.cell(i).uid)
 ```
+
+This works for simplicial and cubical filtrations. Product filtrations
+(mapping cylinders, products of filtrations) have no `sorted_id_by_uid`;
+their raw uids, below, are the `uid` pairs, so look them up with
+`sorted_ids_by_raw_uids`.
 
 A `uid` changes when the vertices are renumbered. For cubical and
 Freudenthal filtrations the vertex numbering is the grid position, so a
