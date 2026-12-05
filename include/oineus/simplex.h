@@ -352,6 +352,10 @@ struct Simplex {
     Int get_id() const { return id_; }
     void set_id(Int new_id) { id_ = new_id; }
 
+    // The encoding's uid. For Fat it is the combinatorial uid of the vertex set, the same in
+    // every filtration on the same vertex numbering; for bit-packed and Freudenthal cells it
+    // is an internal key, comparable only between filtrations with equal geometries (match
+    // cells across filtrations with map_sorted_ids instead).
     Uid get_uid() const { return enc_.get_uid(); }
     void set_uid() { enc_.set_uid(); }
 

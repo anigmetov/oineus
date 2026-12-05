@@ -23,6 +23,7 @@ types are accurate; prose will improve over time.
    cech_filtration
    compute_diagrams_alpha
    list_to_filtration
+   function_delaunay_bifiltration
    mapping_cylinder
    min_filtration
    multiply_filtration
@@ -115,6 +116,7 @@ types are accurate; prose will improve over time.
    KICRParams
    KerImCokReduced
    KerImCokReducedProd
+   EncodingConversionWarning
 
 .. autosummary::
    :toctree: _autosummary

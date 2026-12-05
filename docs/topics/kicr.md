@@ -108,6 +108,68 @@ inputs, builds the cylinder, and returns a `KerImCokReducedProd` -- see
 and product-simplex variants automatically by inspecting the cell type of
 the first filtration.
 
+## Building L
+
+Oineus finds each cell of $L$ in $K$ by its vertex set, so by default (no
+`vertex_map`, see below) $L$'s vertex `v` must be $K$'s vertex `v`: a
+separately built $L$'s points must be the first points of $K$'s. The
+simplest way to get a valid $L$ is to restrict $K$ to a set of vertices:
+
+```{code-block} python
+import numpy as np
+
+X = np.vstack([A, B])
+K = oin.vr_filtration(X, max_dim=2, max_diameter=r)
+in_A = np.zeros(K.n_vertices(), dtype=bool)
+in_A[:len(A)] = True
+L = K.induced_subfiltration(in_A)  # = VR(A) at the same threshold
+kicr = oin.compute_kernel_image_cokernel_reduction(K, L)
+```
+
+$L$ then has $K$'s cell encoding, values and order, so nothing is
+converted or re-sorted. This works for Vietoris-Rips and Cech, but not
+for alpha: the alpha complex of $A$ is not a subcomplex of the alpha
+complex of $A \cup B$. For a Delaunay-sized nested pair use
+{py:func}`oineus.function_delaunay_bifiltration`.
+
+If $L$ numbers its vertices differently (a subsample `A = X[idx]`, or the
+output of another tool), pass `vertex_map`: $L$'s vertex `v` is $K$'s
+vertex `vertex_map[v]`.
+
+```{code-block} python
+L = oin.vr_filtration(X[idx], max_dim=2, max_diameter=r)
+kicr = oin.compute_kernel_image_cokernel_reduction(K, L, vertex_map=idx)
+```
+
+`vertex_map` also relabels a Freudenthal $L$ on a crop of $K$'s grid.
+Cubical filtrations do not support it.
+
+$K$ and $L$ may also be built separately with different encodings.
+Bit-packed filtrations with different field widths are matched directly.
+For different cell types (fat vs bit-packed, 64- vs 128-bit packed words,
+fat vs Freudenthal) the reduction copies $L$ into $K$'s cell type and
+issues an {py:class}`oineus.EncodingConversionWarning`. Build both the
+same way, for example with `induced_subfiltration`, to avoid the copy.
+Other combinations (cubical vs simplicial, bit-packed vs Freudenthal,
+float32 vs float64) raise a `TypeError`.
+
+The algorithm assumes that $L$'s values are $K$'s values restricted to
+$L$; that is up to you. Two `KICRParams` fields check the inputs, both off
+by default:
+
+- `check_shared_values` -- raise an error if $K$ and $L$ assign different
+  values to a shared cell.
+- `check_vertex_map` -- check up front that `vertex_map` is injective and
+  sends every vertex to a vertex of $K$.
+
+It also needs $L$'s order to be $K$'s order restricted to $L$, ties
+included. If $L$ orders tied cells differently (for example under a
+`vertex_map` that permutes vertices), the reduction re-sorts its own copy
+of $L$ into $K$'s order. Your $L$ is never modified, but `kicr.fil_L`, the
+indices of the domain diagrams and `kicr.sorted_L_to_sorted_K()` refer to
+the reduction's copy: re-sorted in that case, and after a conversion in
+$K$'s cell type (and, with a `vertex_map`, in $K$'s vertex numbering).
+
 ## When to reach for this vs. mapping cylinders
 
 - **Use KICR directly** when the inclusion is a literal subcomplex of the

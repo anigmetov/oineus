@@ -82,6 +82,55 @@ This is the natural way to slice a filtration at a threshold without
 re-building from scratch. The result is itself a filtration with
 `.is_subfiltration_` set internally; you can reduce it like any other.
 
+To keep the subcomplex spanned by a set of vertices, use
+`induced_subfiltration` with a boolean mask indexed by vertex id (one
+entry per vertex id; for builder-made filtrations the ids are 0 .. n-1).
+It runs in C++, works on every simplicial and cubical filtration, and
+keeps the filtration's cell encoding:
+
+```{code-block} python
+in_A = np.zeros(fil.n_vertices(), dtype=bool)
+in_A[[0, 2]] = True
+sub = fil.induced_subfiltration(in_A)  # vertices 0, 2 and the edge [0, 2]
+```
+
+For a Vietoris-Rips or Cech filtration this is the filtration of the
+chosen points at the same threshold (keeping this filtration's vertex
+ids), which makes it the natural subcomplex $L$ for {doc}`kicr`. It is
+not the alpha filtration of the chosen points: the alpha complex depends
+on all of them. For cubical and Freudenthal
+filtrations the vertex id is the C-order index of the grid point (for
+cubes, of the grid of cube corners).
+
+## Cell identity: `uid` and raw uids
+
+Every cell has a `uid`, an integer (a pair of integers for product cells)
+that identifies the cell by its vertex set. It does not depend on how a filtration stores its cells, so the same
+simplex has the same `uid` in every filtration on the same vertex
+numbering: fat or bit-packed, built on any number of points. Use it to
+find a cell of one filtration in another:
+
+```{code-block} python
+sorted_id_in_K = K.sorted_id_by_uid(L.cell(i).uid)
+```
+
+A `uid` changes when the vertices are renumbered. For cubical and
+Freudenthal filtrations the vertex numbering is the grid position, so a
+`uid` is tied to the grid shape.
+
+Internally a filtration may key its cells differently: bit-packed
+point-cloud filtrations pack the vertex ids into one 64- or 128-bit word,
+and Freudenthal filtrations store an anchor vertex and a simplex type
+(for fat and cubical filtrations the internal key is the `uid`).
+`fil.raw_uids()` returns these internal keys in filtration order, and
+`fil.sorted_ids_by_raw_uids(uids)` maps them back to sorted ids (`-1`
+where a uid is absent). They are the fastest way to look cells up, but a
+raw uid means something only for the filtration it came from and for
+filtrations with the same encoding and geometry, such as its
+subfiltrations. A raw uid taken from a filtration with another cell type,
+grid shape, or `max_dim` at construction can silently match an unrelated
+cell.
+
 ## Bulk value updates
 
 Setting new filtration values on the existing cells (for example, after a

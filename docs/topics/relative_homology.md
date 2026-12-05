@@ -20,6 +20,11 @@ two filtrations, identifies which cells of $K$ are missing from $L$, and
 returns the relative diagrams as a {py:class}`oineus.Diagrams` object
 indexed by homology dimension.
 
+Cells of $L$ are found in $K$ by their vertex sets, as in {doc}`kicr`:
+the same `vertex_map` argument relabels $L$'s vertices, and an $L$ of
+another cell type is copied into $K$'s with an
+{py:class}`oineus.EncodingConversionWarning`.
+
 ## When you have two unrelated filtrations on the same vertex set
 
 If your inputs are two independent filtrations $f_1, f_2 \colon K \to
