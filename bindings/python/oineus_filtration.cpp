@@ -983,6 +983,28 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
     // The slim/packed overloads of _min_filtration[_with_indices] are registered inside
     // register_slim_filtration<Policy> (folded over every slim cell type).
 
+    // _convert_filtration(src, like): src with its cells re-encoded in like's cell type and
+    // geometry, for every pair in ConvertibleFrom. The Python facade uses it to pair two
+    // filtrations of different cell types (relative diagrams, min_filtration, the induced
+    // matching); KICR converts L straight into its own copy (_kicr_with_converted_L).
+    auto bind_conversions_into = [&m]<class CellTo>() {
+        oineus_python::for_each_type(typename oineus_python::ConvertibleFrom<CellTo>::type{}, [&m]<class CellFrom>() {
+            m.def("_convert_filtration",
+                  [](const oin::Filtration<CellFrom, oin_real>& src, const oin::Filtration<CellTo, oin_real>& like,
+                     int n_threads, const std::vector<oin_int>& vertex_map) {
+                      return oin::convert_filtration<CellTo>(src, like.geometry(), n_threads, vertex_map);
+                  },
+                  nb::arg("src"), nb::arg("like"), nb::arg("n_threads") = 1,
+                  nb::arg("vertex_map") = std::vector<oin_int>{},
+                  nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
+                  "src with its cells re-encoded in like's cell type and geometry (relabelled through "
+                  "vertex_map if given); order, ids and values are src's");
+        });
+    };
+    oineus_python::for_each_type(oineus_python::TypeList<oineus_python::FatCell, oineus_python::PackedCell64,
+            oineus_python::PackedCell128, oineus_python::FrCell<1>, oineus_python::FrCell<2>,
+            oineus_python::FrCell<3>, oineus_python::FrCell<4>>{}, bind_conversions_into);
+
 }
 
 // double pass on the top module (all filtration types are Real-dependent, no reg_indep)

@@ -37,6 +37,7 @@ struct type_caster<boost::container::small_vector<T, N, A>>
 
 #include "uid128_caster.h"
 #include "oineus_signal_guard.h"
+#include "oineus_type_list.h"
 
 namespace nb = nanobind;
 
@@ -232,6 +233,26 @@ fatten_all_packed(const oin::Filtration<oin::Simplex<Int, oin::BitPacked<Int, Wo
         fat.push_back(fatten_simplex_from_packed<Int, Word, Real>(cv, fil.geometry()));
     return fat;
 }
+
+// Cell types whose filtrations oin::convert_filtration can re-encode into a filtration of
+// Cell, i.e. the pairs that can be combined (KICR, relative diagrams, min_filtration, the
+// induced matching) by converting the second filtration to the first one's cell type: the
+// point-cloud simplicial encodings among themselves, and fat <-> Freudenthal (both number
+// vertices by grid position). The Python facade's _CONVERTIBLE table mirrors this list.
+namespace oineus_python {
+using FatCell = oin::Simplex<oin_int>;
+using PackedCell64 = oin::Simplex<oin_int, oin::BitPacked<oin_int, std::uint64_t>>;
+using PackedCell128 = oin::Simplex<oin_int, oin::BitPacked<oin_int, unsigned __int128>>;
+template<unsigned D> using FrCell = oin::Simplex<oin_int, oin::FreudenthalAnchorType<oin_int, D>>;
+
+template<class Cell> struct ConvertibleFrom { using type = TypeList<>; };
+template<> struct ConvertibleFrom<FatCell> {
+    using type = TypeList<PackedCell64, PackedCell128, FrCell<1>, FrCell<2>, FrCell<3>, FrCell<4>>;
+};
+template<> struct ConvertibleFrom<PackedCell64> { using type = TypeList<FatCell, PackedCell128>; };
+template<> struct ConvertibleFrom<PackedCell128> { using type = TypeList<FatCell, PackedCell64>; };
+template<unsigned D> struct ConvertibleFrom<FrCell<D>> { using type = TypeList<FatCell>; };
+} // namespace oineus_python
 
 // uid-contract translation for the Python-facing uid accessors of slim/packed
 // filtrations. A Python cell always carries the universal COMBINATORIAL uid (a function

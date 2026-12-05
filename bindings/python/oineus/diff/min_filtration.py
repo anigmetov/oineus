@@ -13,6 +13,11 @@ def min_filtration(fil_1: DiffFiltration, fil_2: DiffFiltration) -> DiffFiltrati
     if fil_1_under.negate != fil_2_under.negate:
         raise ValueError("min_filtration: fil_1 and fil_2 must agree on negate")
 
+    # fil_2 of another cell type is copied into fil_1's (EncodingConversionWarning); the
+    # copy keeps fil_2's order, so inds_2 still index fil_2.values
+    from .. import _match_cell_type
+    fil_2_under = _match_cell_type(fil_2_under, fil_1_under, "min_filtration")
+
     # route to the float32 / float64 backend matching the (already-built) filtrations
     sub = module_of_oineus_obj(fil_1_under)
     # _min_filtration_with_indices returns, for each cell of the result in its FINAL sorted_id

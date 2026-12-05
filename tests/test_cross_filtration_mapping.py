@@ -356,3 +356,150 @@ def test_induced_subfiltration_grids():
         assert L.size() == crop_fil.size(), name
         assert sorted(c.value for c in L.cells()) == sorted(c.value for c in crop_fil.cells()), name
         assert L.size() == K.induced_subfiltration(in_crop, n_threads=3).size()
+
+
+def _one_conversion_warning(record):
+    # exactly one EncodingConversionWarning, reported at the caller (this file)
+    ours = [w for w in record if issubclass(w.category, oin.EncodingConversionWarning)]
+    assert len(ours) == 1
+    assert ours[0].filename == __file__
+
+
+def _matching(m):
+    return {d: sorted((k.birth, k.death, v.birth, v.death) for k, v in pairs.items())
+            for d, pairs in m.items()}
+
+
+def test_mixed_cell_types_are_converted_with_a_warning():
+    import warnings
+    rng = np.random.default_rng(13)
+    A = rng.random((8, 2))
+    AB = np.vstack([A, rng.random((12, 2))])
+    kw = dict(max_dim=2, max_diameter=0.5)
+    K_fat, L_fat = oin.vr_filtration(AB, packed=False, **kw), oin.vr_filtration(A, packed=False, **kw)
+    K_p, L_p = oin.vr_filtration(AB, **kw), oin.vr_filtration(A, **kw)
+    expected = _kicr(K_fat, L_fat)
+    for K, L in ((K_p, L_fat), (K_fat, L_p)):
+        with pytest.warns(oin.EncodingConversionWarning) as record:
+            assert _kicr(K, L) == expected
+        _one_conversion_warning(record)
+    # the class constructor itself stays strict: conversions go through the facade, which warns
+    with pytest.raises(TypeError):
+        oin.KerImCokReduced(K_fat, L_p, oin.KICRParams())
+    with pytest.warns(oin.EncodingConversionWarning):
+        r = oin.compute_kernel_image_cokernel_reduction(K_p, L_fat, oin.KICRParams())
+    assert type(r.fil_L) is type(K_p)                       # the reduction's own converted copy
+
+    # 128-bit K, 64-bit L: 100 points need 7 bits, 10 fields of 7 bits do not fit 64
+    X = rng.random((100, 2))
+    kw128 = dict(max_dim=9, max_diameter=0.12)
+    K128, L64 = oin.vr_filtration(X, **kw128), oin.vr_filtration(X[:50], **kw128)
+    assert type(K128).__name__ == "_PackedSimplexFiltration_128"
+    assert type(L64).__name__ == "_PackedSimplexFiltration_64"
+    K128_fat, L64_fat = oin.vr_filtration(X, packed=False, **kw128), oin.vr_filtration(X[:50], packed=False, **kw128)
+    expected128 = _kicr(K128_fat, L64_fat)
+    for K, L in ((K128, L64), (K128, L64_fat), (K128_fat, L64)):
+        with pytest.warns(oin.EncodingConversionWarning) as record:
+            assert _kicr(K, L) == expected128
+        _one_conversion_warning(record)
+    with pytest.warns(oin.EncodingConversionWarning):           # parallel conversion
+        assert _kicr(K128, L64, n_threads=4) == expected128
+    in_50 = np.zeros(100, dtype=bool)
+    in_50[:50] = True
+    L128 = K128.induced_subfiltration(in_50)                       # packed-128 L into a fat K
+    with pytest.warns(oin.EncodingConversionWarning):
+        assert _kicr(K128_fat, L128) == expected128
+    # packed-128 L into a packed-64 K: 60 points need 6 bits, 10 fields of 6 fit 64
+    K64 = oin.vr_filtration(X[:60], **kw128)
+    assert type(K64).__name__ == "_PackedSimplexFiltration_64"
+    L128_small = oin._oineus._convert_filtration(L64, K128)
+    assert type(L128_small).__name__ == "_PackedSimplexFiltration_128"
+    with pytest.warns(oin.EncodingConversionWarning):
+        assert _kicr(K64, L128_small) == _kicr(oin.vr_filtration(X[:60], packed=False, **kw128), L64_fat)
+
+    # relative diagrams, min_filtration, induced matching
+    with pytest.warns(oin.EncodingConversionWarning) as record:
+        rel = _dgms(oin.compute_relative_diagrams(K_p, L_fat), 2)
+    _one_conversion_warning(record)
+    assert rel == _dgms(oin.compute_relative_diagrams(K_fat, L_fat), 2)
+    K_fat_up = oin.vr_filtration(AB + 0.0, packed=False, **kw)
+    K_fat_up.set_values([2.0 * c.value for c in K_fat_up.cells()])
+    with pytest.warns(oin.EncodingConversionWarning) as record:
+        mn = oin.min_filtration(K_p, K_fat_up)
+    _one_conversion_warning(record)
+    assert sorted(c.value for c in mn.cells()) == sorted(c.value for c in K_fat.cells())
+    with pytest.warns(oin.EncodingConversionWarning) as record:
+        m = _matching(oin.get_induced_matching(K_fat_up, K_p))
+    _one_conversion_warning(record)
+    assert m == _matching(oin.get_induced_matching(K_fat_up, K_fat))
+
+    # a permuting vertex_map through a conversion: packed K, fat L on a permuted subsample;
+    # the converted copy of L is re-sorted into K's order
+    idx = rng.permutation(len(AB))[:7]
+    L_perm = oin.vr_filtration(AB[idx], packed=False, **kw)
+    in_idx = set(int(i) for i in idx)
+    L_ref = K_fat.subfiltration(lambda c: all(v in in_idx for v in c.vertices))
+    with pytest.warns(oin.EncodingConversionWarning) as record:
+        assert _kicr(K_p, L_perm, vertex_map=idx) == _kicr(K_fat, L_ref)
+    _one_conversion_warning(record)
+
+    # Freudenthal K with a fat L on the same grid
+    a = rng.random((5, 6))
+    K_fr, K_fr_fat = oin.freudenthal_filtration(a, max_dim=2), oin.freudenthal_filtration(a, max_dim=2, slim=False)
+    in_crop = np.zeros(a.shape, dtype=bool)
+    in_crop[1:4, 2:5] = True
+    L_fr_fat = K_fr_fat.induced_subfiltration(in_crop.ravel())
+    expected_fr = _kicr(K_fr_fat, L_fr_fat)
+    with pytest.warns(oin.EncodingConversionWarning):
+        assert _kicr(K_fr, L_fr_fat) == expected_fr
+    with pytest.warns(oin.EncodingConversionWarning):
+        assert _kicr(K_fr_fat, K_fr.induced_subfiltration(in_crop.ravel())) == expected_fr
+
+    # conversion with a vertex_map: a fat Freudenthal L on the crop itself, relabelled into
+    # the full grid while it is converted
+    L_crop_fat = oin.freudenthal_filtration(a[1:4, 2:5], max_dim=2, slim=False)
+    vertex_map = np.flatnonzero(in_crop.ravel())             # crop vertex v -> grid vertex
+    with pytest.warns(oin.EncodingConversionWarning):
+        assert _kicr(K_fr, L_crop_fat, vertex_map=vertex_map) == expected_fr
+    with pytest.warns(oin.EncodingConversionWarning):
+        assert _kicr(K_fr, L_crop_fat, vertex_map=vertex_map, check_vertex_map=True) == expected_fr
+    with pytest.warns(oin.EncodingConversionWarning):          # the reverse: slim crop into fat K
+        L_crop_slim = oin.freudenthal_filtration(a[1:4, 2:5], max_dim=2)
+        assert _kicr(K_fr_fat, L_crop_slim, vertex_map=vertex_map) == expected_fr
+    with pytest.warns(oin.EncodingConversionWarning) as record:
+        rel = _dgms(oin.compute_relative_diagrams(K_fr, L_crop_fat, vertex_map=vertex_map), 2)
+    _one_conversion_warning(record)
+    assert rel == _dgms(oin.compute_relative_diagrams(K_fr_fat, L_fr_fat), 2)
+
+    # strict mode through the warnings filter
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", oin.EncodingConversionWarning)
+        with pytest.raises(oin.EncodingConversionWarning):
+            _kicr(K_p, L_fat)
+
+
+def test_uncombinable_cell_types():
+    rng = np.random.default_rng(14)
+    a = rng.random((4, 5))
+    with pytest.raises(TypeError, match="cannot combine"):
+        _kicr(oin.cube_filtration(a), oin.freudenthal_filtration(a))
+    X = rng.random((10, 2))
+    with pytest.raises(TypeError, match="cannot combine .*_f32"):
+        oin.min_filtration(oin.vr_filtration(X, max_dim=1), oin.vr_filtration(X.astype(np.float32), max_dim=1))
+    # a fat L whose vertex ids do not fit K's packing cannot be one of K's cells
+    K = oin.vr_filtration(X, max_dim=1)
+    L = oin.list_to_filtration([(0, [1 << 40], 0.0)])
+    with pytest.warns(oin.EncodingConversionWarning):
+        with pytest.raises(RuntimeError, match="cannot convert"):
+            _kicr(K, L)
+    # after a conversion applied the vertex_map, errors say the cells are in K's numbering
+    L_two = oin.list_to_filtration([(0, [0], 0.0), (1, [1], 0.0)])
+    with pytest.warns(oin.EncodingConversionWarning):
+        with pytest.raises(RuntimeError, match="relabelled through vertex_map first"):
+            _kicr(K, L_two, vertex_map=[0, 1000])
+    # a fat uid records at most 14 vertices: a larger packed simplex has no fat form
+    big = oin.vr_filtration(rng.random((17, 2)) * 1e-3, max_dim=16, max_diameter=1.0)
+    assert type(big).__name__ == "_PackedSimplexFiltration_128"
+    with pytest.warns(oin.EncodingConversionWarning):
+        with pytest.raises(RuntimeError, match="cannot convert"):
+            oin.min_filtration(oin.vr_filtration(rng.random((3, 2)), max_dim=1, packed=False), big)

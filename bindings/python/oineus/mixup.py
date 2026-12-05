@@ -354,12 +354,11 @@ class MixupBarcodes:
 def mixup_barcodes_of_filtrations(K, L, max_dim=None, n_threads=1):
     """Mixup barcodes of the inclusion of filtrations L -> K.
 
-    K, L: oineus filtrations of the same cell type, with L a subcomplex of K
-    (every cell of L is present in K, matched by vertex set) carrying the
-    same filtration values on shared cells (automatic for the point-cloud
-    facade mixup_barcodes). Bit-packed K and L must use the same word (64-
-    and 128-bit packed filtrations are different cell types); their field
-    widths may differ.
+    K, L: oineus filtrations with L a subcomplex of K (every cell of L is
+    present in K, matched by vertex set) carrying the same filtration values
+    on shared cells (automatic for the point-cloud facade mixup_barcodes,
+    which derives L from K). If their cell types differ, L is converted to
+    K's (see compute_kernel_image_cokernel_reduction).
 
     max_dim: largest homological degree to report; default K.max_dim - 1
     (bars in degree K.max_dim cannot die for lack of higher cells).

@@ -419,16 +419,21 @@ def test_kicr_packed_vr_matches_reference(seed):
 # 3. Dispatch: mismatched / unsupported inputs rejected cleanly
 # ---------------------------------------------------------------------------
 
-def test_kicr_rejects_mismatched_encoding():
-    # K packed, L fat: dispatch picks the packed KICR class (on type(K)), whose ctor is
-    # bound for one concrete filtration type -> a fat L is a clean nanobind TypeError,
-    # never a silent miscompute.
+def test_kicr_converts_mismatched_encoding():
+    # K packed, L fat: L is converted to K's cell type inside the reduction (with an
+    # EncodingConversionWarning), never a silent miscompute
     pts = np.ascontiguousarray(np.random.default_rng(0).random((10, 3)))
     K = oin.vr_filtration(pts, max_dim=2, max_diameter=1.0)              # packed
-    L_fat = oin.vr_filtration(pts, max_dim=2, max_diameter=1.0, packed=False)
-    L_fat = L_fat.without_cells([L_fat.size() - 1])
-    with pytest.raises(TypeError):
-        oin.compute_kernel_image_cokernel_reduction(K, L_fat)
+    K_fat = oin.vr_filtration(pts, max_dim=2, max_diameter=1.0, packed=False)
+    L_fat = K_fat.without_cells([K_fat.size() - 1])
+    with pytest.warns(oin.EncodingConversionWarning):
+        mixed = oin.compute_kernel_image_cokernel_reduction(K, L_fat)
+    fat = oin.compute_kernel_image_cokernel_reduction(K_fat, L_fat)
+    for family in ("kernel_diagrams", "image_diagrams", "cokernel_diagrams"):
+        for d in range(3):
+            got = np.asarray(getattr(mixed, family)().in_dimension(d))
+            want = np.asarray(getattr(fat, family)().in_dimension(d))
+            assert sorted(map(tuple, got.tolist())) == sorted(map(tuple, want.tolist()))
 
 
 def test_kicr_rejects_unsupported_type():

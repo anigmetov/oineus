@@ -1375,6 +1375,55 @@ namespace oineus {
         return ss.str();
     }
 
+    namespace detail {
+        // problems relabelling a cell's vertex ids through a vertex_map
+        enum : int { vertex_map_ok = 0, vertex_map_no_entry, vertex_map_negative, vertex_map_merged };
+
+        // Relabel vertex ids through vertex_map (v -> vertex_map[v]) and sort them. Returns
+        // vertex_map_ok, or the first problem, with the offending vertex in bad_vertex.
+        template<class Int>
+        int relabel_vertices(std::vector<Int>& vs, const std::vector<Int>& vertex_map, Int& bad_vertex)
+        {
+            for(Int& v : vs) {
+                if (v < 0 or static_cast<size_t>(v) >= vertex_map.size()) {
+                    bad_vertex = v;
+                    return vertex_map_no_entry;
+                }
+                const Int image = vertex_map[static_cast<size_t>(v)];
+                if (image < 0) {
+                    bad_vertex = v;
+                    return vertex_map_negative;
+                }
+                v = image;
+            }
+            std::sort(vs.begin(), vs.end());
+            auto dup = std::adjacent_find(vs.begin(), vs.end());
+            if (dup != vs.end()) {
+                bad_vertex = *dup;
+                return vertex_map_merged;
+            }
+            return vertex_map_ok;
+        }
+
+        // throws std::invalid_argument for a relabel_vertices problem, returns for vertex_map_ok
+        template<class Int>
+        void throw_vertex_map_error(int problem, Int vertex, size_t map_size)
+        {
+            const std::string v = std::to_string(vertex);
+            switch (problem) {
+                case vertex_map_no_entry:
+                    throw std::invalid_argument("vertex_map has no entry for vertex " + v + " (it has "
+                            + std::to_string(map_size) + " entries)");
+                case vertex_map_negative:
+                    throw std::invalid_argument("vertex_map sends vertex " + v + " to a negative id");
+                case vertex_map_merged:
+                    throw std::invalid_argument("vertex_map is not injective: it sends two vertices of one cell to vertex " + v);
+                default:
+                    return;
+            }
+        }
+    } // namespace detail
+
     // For each cell of `src`, its sorted_id in `dst`: result[i] is the sorted_id in dst of
     // the cell with sorted_id i in src, or -1 if dst has no such cell. Callers decide what a
     // -1 means ("not a subcomplex" for KICR and relative diagrams, "not the same complex"
@@ -1414,11 +1463,10 @@ namespace oineus {
         std::vector<Int> result(src.size(), Int(-1));
 
         // Workers must not throw; they record the first error, reported after the join
-        enum : int { no_error, vertex_without_entry, mapped_to_negative, merged_vertices };
-        std::atomic<int> error {no_error};
+        std::atomic<int> error {detail::vertex_map_ok};
         std::atomic<Int> error_vertex {0};
         auto record = [&error, &error_vertex](int kind, Int v) {
-            int expected = no_error;
+            int expected = detail::vertex_map_ok;
             if (error.compare_exchange_strong(expected, kind))
                 error_vertex.store(v);
         };
@@ -1432,22 +1480,10 @@ namespace oineus {
             if constexpr (decodable) {
                 std::vector<Int> vs = cell.vertices(src.geometry());
                 if (not vertex_map.empty()) {
-                    for(Int& v : vs) {
-                        if (v < 0 or static_cast<size_t>(v) >= vertex_map.size()) {
-                            record(vertex_without_entry, v);
-                            return;
-                        }
-                        Int image = vertex_map[static_cast<size_t>(v)];
-                        if (image < 0) {
-                            record(mapped_to_negative, v);
-                            return;
-                        }
-                        v = image;
-                    }
-                    std::sort(vs.begin(), vs.end());
-                    auto dup = std::adjacent_find(vs.begin(), vs.end());
-                    if (dup != vs.end()) {
-                        record(merged_vertices, *dup);
+                    Int bad_vertex = 0;
+                    const int problem = detail::relabel_vertices(vs, vertex_map, bad_vertex);
+                    if (problem != detail::vertex_map_ok) {
+                        record(problem, bad_vertex);
                         return;
                     }
                 }
@@ -1458,7 +1494,7 @@ namespace oineus {
 
         const size_t n = src.size();
         if (n_threads <= 1) {
-            for(size_t i = 0; i < n and error.load(std::memory_order_relaxed) == no_error; ++i) {
+            for(size_t i = 0; i < n and error.load(std::memory_order_relaxed) == detail::vertex_map_ok; ++i) {
                 if (i % 4096 == 0 and oineus::interrupted())
                     throw oineus::interrupted_exception{};
                 map_cell(i);
@@ -1467,7 +1503,7 @@ namespace oineus {
             tf::Executor executor(n_threads);
             tf::Taskflow taskflow;
             taskflow.for_each_index(static_cast<size_t>(0), n, static_cast<size_t>(1), [&](size_t i) {
-                if (oineus::interrupted() or error.load(std::memory_order_relaxed) != no_error)
+                if (oineus::interrupted() or error.load(std::memory_order_relaxed) != detail::vertex_map_ok)
                     return;
                 map_cell(i);
             });
@@ -1476,18 +1512,8 @@ namespace oineus {
                 throw oineus::interrupted_exception{};
         }
 
-        const std::string v = std::to_string(error_vertex.load());
-        switch (error.load()) {
-            case vertex_without_entry:
-                throw std::invalid_argument("vertex_map has no entry for vertex " + v + " (it has "
-                        + std::to_string(vertex_map.size()) + " entries)");
-            case mapped_to_negative:
-                throw std::invalid_argument("vertex_map sends vertex " + v + " to a negative id");
-            case merged_vertices:
-                throw std::invalid_argument("vertex_map is not injective: it sends two vertices of one cell to vertex " + v);
-            default:
-                return result;
-        }
+        detail::throw_vertex_map_error(error.load(), error_vertex.load(), vertex_map.size());
+        return result;
     }
 
     // Validate a vertex_map for map_sorted_ids up front: it must be injective and send every
@@ -1514,6 +1540,103 @@ namespace oineus {
                             + std::to_string(vertex_map[v]) + ", which is not a vertex of the target filtration");
             }
         }
+    }
+
+    // The same filtration with its cells in another simplicial encoding, CellTo with geometry
+    // geom (e.g. bit-packed into a fat filtration, or fat into another filtration's packing):
+    // every cell is decoded to its vertex ids, relabelled through vertex_map (empty means the
+    // identity; with a map the result is in the target's vertex numbering), and re-encoded,
+    // keeping its id, sorted_id and value, so the order, ids and values are those of src.
+    // Used to pair two filtrations of different cell types; the copy is what the caller would
+    // hold anyway (KICR's copy of L). Throws std::runtime_error if a cell does not fit the
+    // target encoding (vertex ids too wide for its packing, not a Freudenthal simplex of its
+    // grid, or more vertices than a fat uid records), std::invalid_argument for vertex_map
+    // problems as in map_sorted_ids.
+    template<class CellTo, class CellFrom, class Real>
+    Filtration<CellTo, Real> convert_filtration(const Filtration<CellFrom, Real>& src,
+            const typename CellTo::Geometry& geom, int n_threads = 1,
+            const std::vector<typename CellTo::Int>& vertex_map = {})
+    {
+        static_assert(SupportsVertexTranslation<CellFrom>::value and SupportsVertexTranslation<CellTo>::value,
+                "convert_filtration: simplicial encodings only");
+        using Int = typename CellTo::Int;
+        using To = Filtration<CellTo, Real>;
+
+        typename To::CellVector cells(src.size());
+        // workers record the first problem (a vertex_map problem, or a cell that does not fit)
+        constexpr int does_not_fit = -1;
+        std::atomic<int> failed {detail::vertex_map_ok};
+        std::atomic<size_t> failed_cell {0};
+        std::atomic<Int> failed_vertex {0};
+        auto record = [&](int problem, size_t s, Int v) {
+            int expected = detail::vertex_map_ok;
+            if (failed.compare_exchange_strong(expected, problem)) {
+                failed_cell.store(s);
+                failed_vertex.store(v);
+            }
+        };
+        auto convert_cell = [&](size_t s) {
+            const auto& sc = src.cells()[s];
+            std::vector<Int> vs = sc.get_cell().vertices(src.geometry());
+            if (not vertex_map.empty()) {
+                Int bad_vertex = 0;
+                const int problem = detail::relabel_vertices(vs, vertex_map, bad_vertex);
+                if (problem != detail::vertex_map_ok) {
+                    record(problem, s, bad_vertex);
+                    return;
+                }
+            }
+            auto uid = CellTo::try_encode(vs, geom);
+            if (not uid) {
+                record(does_not_fit, s, 0);
+                return;
+            }
+            CellTo cell;
+            if constexpr (std::is_same_v<typename CellTo::Geometry, NoGeometry>)
+                cell = CellTo(sc.get_cell().get_id(), typename CellTo::IdxVector(vs.begin(), vs.end()));
+            else
+                cell = CellTo(typename CellTo::Enc(*uid, static_cast<dim_type>(vs.size() - 1)), sc.get_cell().get_id());
+            CellWithValue<CellTo, Real> cv(cell, sc.get_value());
+            cv.set_sorted_id(sc.get_sorted_id());
+            cells[s] = std::move(cv);
+        };
+
+        if (n_threads <= 1) {
+            for(size_t s = 0; s < src.size() and failed.load(std::memory_order_relaxed) == detail::vertex_map_ok; ++s) {
+                if (s % 4096 == 0 and oineus::interrupted())
+                    throw oineus::interrupted_exception{};
+                convert_cell(s);
+            }
+        } else {
+            tf::Executor executor(n_threads);
+            tf::Taskflow taskflow;
+            taskflow.for_each_index(static_cast<size_t>(0), src.size(), static_cast<size_t>(1), [&](size_t s) {
+                if (not oineus::interrupted() and failed.load(std::memory_order_relaxed) == detail::vertex_map_ok)
+                    convert_cell(s);
+            });
+            executor.run(taskflow).get();
+            if (oineus::interrupted())
+                throw oineus::interrupted_exception{};
+        }
+        if (failed.load() == does_not_fit)
+            throw std::runtime_error("cannot convert " + describe_cell(src, failed_cell.load())
+                    + " of the filtration being converted to the other filtration's encoding: its vertex ids "
+                      "(after vertex_map, if any) do not fit that packing or grid, so it cannot be one of that "
+                      "filtration's cells");
+        detail::throw_vertex_map_error(failed.load(), failed_vertex.load(), vertex_map.size());
+
+        To result;
+        result.negate_ = src.negate_;
+        result.cells_ = std::move(cells);
+        result.is_subfiltration_ = src.is_subfiltration_;
+        result.kind_ = src.kind_;
+        result.geometry_ = geom;
+        result.id_to_sorted_id_ = src.id_to_sorted_id_;
+        result.sorted_id_to_id_ = src.sorted_id_to_id_;
+        result.dim_first_ = src.dim_first_;
+        result.dim_last_ = src.dim_last_;
+        result.rebuild_uid_index_();
+        return result;
     }
 
     template<class C, class R>

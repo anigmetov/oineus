@@ -3,6 +3,8 @@ from __future__ import absolute_import
 __version__ = "0.9.39"
 
 import copy
+import os
+import sys
 import typing
 import warnings
 from concurrent.futures import ThreadPoolExecutor
@@ -530,6 +532,63 @@ _KICR_CLASS_BY_FIL_TYPE = _merge_over_reals(lambda s: {
     s._PackedSimplexFiltration_64:  s._KerImCokReduced_Packed_64,
     s._PackedSimplexFiltration_128: s._KerImCokReduced_Packed_128,
 })
+
+
+class EncodingConversionWarning(UserWarning):
+    """Two filtrations of different cell types were combined (e.g. a bit-packed K with a
+    fat L in kernel/image/cokernel persistence), so one was copied into the other's cell
+    type. Build both the same way, e.g. derive L from K with induced_subfiltration, to
+    avoid the copy. Silence with warnings.filterwarnings("ignore", category=...); turn
+    into an error with warnings.simplefilter("error", EncodingConversionWarning)."""
+
+
+# (source type, target type) pairs _convert_filtration supports; mirrors ConvertibleFrom in
+# bindings/python/oineus_persistence_bindings.h. Within one Real backend only.
+def _convertible_pairs(s):
+    fat, p64, p128 = s._Filtration, s._PackedSimplexFiltration_64, s._PackedSimplexFiltration_128
+    frs = (s._FreudenthalFiltration_1D, s._FreudenthalFiltration_2D,
+           s._FreudenthalFiltration_3D, s._FreudenthalFiltration_4D)
+    pairs = {(a, b) for a in (fat, p64, p128) for b in (fat, p64, p128) if a is not b}
+    pairs |= {(fr, fat) for fr in frs} | {(fat, fr) for fr in frs}
+    return pairs
+
+
+_CONVERTIBLE = set().union(*(_convertible_pairs(s) for s in REAL_MODULES.values()))
+
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+
+def _warn_encoding_conversion(message):
+    # warn at the first stack frame outside the oineus package, i.e. the user's call
+    level, frame = 1, sys._getframe(1)
+    while frame is not None and os.path.abspath(frame.f_code.co_filename).startswith(_PACKAGE_DIR):
+        frame, level = frame.f_back, level + 1
+    warnings.warn(message, EncodingConversionWarning, stacklevel=level + 1)
+
+
+def _check_combinable(fil, like, what):
+    # True if fil must be converted to like's cell type, False if they already share it;
+    # raises TypeError for pairs that cannot be combined at all
+    if type(fil) is type(like):
+        return False
+    if (type(fil), type(like)) not in _CONVERTIBLE:
+        def name(f):
+            return f"{type(f).__module__}.{type(f).__name__}"
+        raise TypeError(
+            f"{what}: cannot combine a {name(like)} with a {name(fil)}; "
+            f"build both filtrations with the same encoding and dtype")
+    _warn_encoding_conversion(
+        f"{what}: copying the {type(fil).__name__} into a {type(like).__name__} to match the "
+        f"other filtration; build both the same way (e.g. derive the subcomplex with "
+        f"induced_subfiltration) to avoid the copy")
+    return True
+
+
+def _match_cell_type(fil, like, what, n_threads=1):
+    # fil, converted (with an EncodingConversionWarning) to like's cell type if they differ
+    if _check_combinable(fil, like, what):
+        return module_of_oineus_obj(like)._convert_filtration(fil, like, n_threads=n_threads)
+    return fil
 
 
 class TopologyOptimizer:
@@ -1593,6 +1652,8 @@ def multiply_filtration(fil, sigma, sigma_value=None):
     return module_of_oineus_obj(fil)._multiply_filtration(fil, sigma, sigma_value)
 
 def min_filtration(fil_1, fil_2, with_indices=False):
+    # fil_2 of another cell type is copied into fil_1's (EncodingConversionWarning)
+    fil_2 = _match_cell_type(fil_2, fil_1, "min_filtration")
     # route to the backend matching the input filtrations' dtype
     sub = module_of_oineus_obj(fil_1)
     if with_indices:
@@ -1639,24 +1700,41 @@ def _vertex_map_list(vertex_map):
 
 def compute_relative_diagrams(fil, rel, include_inf_points=True, vertex_map=None):
     """Relative persistence diagrams of the pair (fil, rel). fil and rel must share
-    the same cell type and Real dtype.
+    the Real dtype.
 
-    Cells of rel are found in fil by their vertex sets, so rel may pack its cells
-    differently from fil within the same cell type (e.g. bit-packed with a
-    different field width; 64- and 128-bit packed filtrations are different
-    cell types). Grid filtrations must be on the same grid.
-    vertex_map relabels rel's vertices for simplicial filtrations (including
-    Freudenthal filtrations on different grids): rel's vertex v is fil's
-    vertex vertex_map[v]. None means the identity."""
-    return module_of_oineus_obj(fil).compute_relative_diagrams(
-        fil, rel, include_inf_points=include_inf_points,
-        vertex_map=_vertex_map_list(vertex_map))
+    Cells of rel are found in fil by their vertex sets, so rel may encode its cells
+    differently from fil: a different bit-packing width is handled directly; a rel
+    of another simplicial cell type (fat vs bit-packed, 64- vs 128-bit words, fat
+    vs Freudenthal) is first copied into fil's, with an EncodingConversionWarning.
+    Grid filtrations must be on the same grid. vertex_map relabels rel's vertices
+    for simplicial filtrations (including Freudenthal filtrations on different
+    grids): rel's vertex v is fil's vertex vertex_map[v]. None means the
+    identity."""
+    sub = module_of_oineus_obj(fil)
+    vertex_map = _vertex_map_list(vertex_map)
+    relabelled = False
+    if _check_combinable(rel, fil, "compute_relative_diagrams"):
+        # the conversion relabels rel into fil's vertex numbering
+        rel = sub._convert_filtration(rel, fil, vertex_map=vertex_map)
+        relabelled, vertex_map = len(vertex_map) > 0, []
+    try:
+        return sub.compute_relative_diagrams(
+            fil, rel, include_inf_points=include_inf_points, vertex_map=vertex_map)
+    except RuntimeError as e:
+        if not relabelled:
+            raise
+        raise RuntimeError(f"{e} [rel was converted to fil's cell type and relabelled through "
+                           f"vertex_map first, so its cells are shown in fil's vertex numbering]") from e
 
 
 def get_induced_matching(included_filtration, containing_filtration, dim=-1, n_threads=1):
     """Induced matching between the diagrams of two filtrations on the same complex.
 
-    dim < 0 (the default) matches across all homology dimensions."""
+    dim < 0 (the default) matches across all homology dimensions. A containing filtration
+    of another simplicial cell type is copied into the included one's (with an
+    EncodingConversionWarning)."""
+    containing_filtration = _match_cell_type(containing_filtration, included_filtration,
+                                             "get_induced_matching", n_threads=n_threads)
     sub = module_of_oineus_obj(included_filtration)
     # dim_type is unsigned in C++; -1 ("all dims") is its SIZE_MAX default, which a Python -1
     # cannot convert to -- so omit the argument and let the C++ default apply.
@@ -2363,14 +2441,20 @@ def compute_kernel_image_cokernel_reduction(K, L, params=None, reduction_params=
 
     L must be a subcomplex of K whose values are K's values restricted to L
     (checked only if params.check_shared_values is set). Cells of L are found in
-    K by their vertex sets, so L may pack its cells differently from K within
-    the same cell type (e.g. bit-packed with a different field width; 64- and
-    128-bit packed filtrations are different cell types). vertex_map
-    relabels L's vertices for simplicial filtrations: L's vertex v is K's vertex
-    vertex_map[v]; None means the identity, i.e. L's points must be the first
-    points of K's. Grid filtrations must be on the same grid, except that a
-    vertex_map can relabel a Freudenthal L on a different grid (e.g. a crop of
-    K's grid); cubes do not support vertex_map.
+    K by their vertex sets, so L may encode its cells differently from K: a
+    different bit-packing width is handled directly; an L of another simplicial
+    cell type (fat vs bit-packed, 64- vs 128-bit words, fat vs Freudenthal) is
+    converted to K's while the reduction copies it, with an
+    EncodingConversionWarning (with a vertex_map, that copy is in K's vertex
+    numbering). A Freudenthal L converted to a fat K, or the reverse, must number
+    its vertices by K's grid, or be relabelled into it with vertex_map: fat cells
+    carry no grid, so this cannot be checked.
+
+    vertex_map relabels L's vertices for simplicial filtrations: L's vertex v is
+    K's vertex vertex_map[v]; None means the identity, i.e. L's points must be
+    the first points of K's. Grid filtrations must be on the same grid, except
+    that a vertex_map can relabel a Freudenthal L on a different grid (e.g. a
+    crop of K's grid); cubes do not support vertex_map.
 
     The algorithm needs L's order to be K's order restricted to L, ties
     included. If L orders tied cells differently (e.g. a vertex_map that
@@ -2395,6 +2479,9 @@ def compute_kernel_image_cokernel_reduction(K, L, params=None, reduction_params=
             f"compute_kernel_image_cokernel_reduction: unsupported filtration type "
             f"{type(K).__name__}; expected one of "
             f"{[t.__name__ for t in _KICR_CLASS_BY_FIL_TYPE]}")
+    # an L of another cell type is converted (and relabelled through vertex_map) straight into
+    # the reduction's own copy of L
+    convert_L = _check_combinable(L, K, "compute_kernel_image_cokernel_reduction")
 
     if params is None:
         # compute all by default
@@ -2413,6 +2500,8 @@ def compute_kernel_image_cokernel_reduction(K, L, params=None, reduction_params=
         params.params_im = reduction_params
         params.params_cok = reduction_params
 
+    if convert_L:
+        return module_of_oineus_obj(K)._kicr_with_converted_L(K, L, params, _vertex_map_list(vertex_map))
     return KICR_Class(K, L, params, _vertex_map_list(vertex_map))
 
 
@@ -2480,6 +2569,7 @@ def cube_filtration(data: np.ndarray,
 
 _PUBLIC_API_NAMES = [
     "ConflictStrategy",
+    "EncodingConversionWarning",
     "DenoiseStrategy",
     "VREdge",
     "FiltrationKind",

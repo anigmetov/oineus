@@ -112,6 +112,31 @@ void init_oineus_kicr_class(nb::module_& m, const std::string& class_name)
             .def("__str__", [](const KICR& self) { std::stringstream ss; ss << self; return ss.str(); })
             .def("__repr__", [](const KICR& self) { std::stringstream ss; ss << self; return ss.str(); })
             ;
+    // _kicr_with_converted_L(K, L, params, vertex_map): KICR for an L of another cell type (see
+    // ConvertibleFrom), converted -- and relabelled through vertex_map -- to K's cell type and
+    // geometry straight into the reduction's own copy of L. A private factory rather than a
+    // constructor overload, so the class constructor stays strict and every conversion goes
+    // through the Python facade, which issues the EncodingConversionWarning.
+    oineus_python::for_each_type(typename oineus_python::ConvertibleFrom<Cell>::type{}, [&m]<class CellFrom>() {
+        using FilFrom = oin::Filtration<CellFrom, oin_real>;
+        m.def("_kicr_with_converted_L",
+              [](const Fil& K, const FilFrom& L, oin::KICRParams& params, const std::vector<oin_int>& vertex_map) {
+                  if (params.check_vertex_map)
+                      oin::check_vertex_map(vertex_map, K);
+                  auto converted = oin::convert_filtration<Cell>(L, K.geometry(), params.n_threads, vertex_map);
+                  try {
+                      return KICR(K, std::move(converted), params);
+                  } catch (const std::runtime_error& e) {
+                      if (vertex_map.empty())
+                          throw;
+                      // the reduction saw L already relabelled, so its messages use K's numbering
+                      throw std::runtime_error(std::string(e.what()) + " [L was converted to K's cell type and "
+                              "relabelled through vertex_map first, so its cells are shown in K's vertex numbering]");
+                  }
+              },
+              nb::arg("K"), nb::arg("L"), nb::arg("params"), nb::arg("vertex_map") = std::vector<oin_int>{},
+              nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>());
+    });
     bind_kicr_pickle_and_equality(cls);
 }
 

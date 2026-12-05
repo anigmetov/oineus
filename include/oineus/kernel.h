@@ -287,19 +287,21 @@ public:
     KerImCokReduced() = default;
 
     // parameters: complex K, a subcomplex L, reduction params. vertex_map relabels L's
-    // vertices: L's vertex v is K's vertex vertex_map[v]; empty means the identity.
-    KerImCokReduced(const Fil& K, const Fil& L,
+    // vertices: L's vertex v is K's vertex vertex_map[v]; empty means the identity. L is
+    // taken by value: the reduction keeps its own copy anyway, so a caller that converted L
+    // to K's cell type (convert_filtration) moves the converted copy in.
+    KerImCokReduced(const Fil& K, Fil L,
                     KICRParams& params,
                     const std::vector<Int>& vertex_map = {})
             :
             fil_K_(K),
-            fil_L_(L),
+            fil_L_(std::move(L)),
             max_dim_(K.size() == 0 ? -1 : static_cast<int>(K.max_dim())),
             ker_diagrams_(K.size() == 0 ? Dgms() : Dgms(K.max_dim())),
             im_diagrams_(K.size() == 0 ? Dgms() : Dgms(K.max_dim())),
             cok_diagrams_(K.size() == 0 ? Dgms() : Dgms(K.max_dim())),
             sorted_K_to_sorted_L_(K.size(), k_invalid_index),
-            sorted_L_to_sorted_K_(L.size(), k_invalid_index),
+            sorted_L_to_sorted_K_(fil_L_.size(), k_invalid_index),
             new_order_to_old_(K.size(), k_invalid_index),
             old_order_to_new_(K.size(), k_invalid_index),
             K_to_ker_column_index_(K.size(), k_invalid_index),
