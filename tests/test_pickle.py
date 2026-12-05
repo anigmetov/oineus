@@ -1,6 +1,9 @@
+import base64
 import pickle
+import zlib
 
 import numpy as np
+import pytest
 
 import oineus as oin
 
@@ -48,6 +51,64 @@ def test_filtrations():
     vr_fil = oin.vr_filtration(pts)
     _ = pickle.loads(pickle.dumps(vr_fil.cells()))
     _assert_roundtrip(vr_fil)
+
+
+# Filtration pickles in the earlier layout, which also stored the uid index (written by commit
+# 9d2ce0b; the released wheels 0.9.32 and 0.9.38 write the same layout). They still load; the
+# index is rebuilt from the cells.
+_OLD_PICKLES = {
+    "fat": (
+        "eNprYJm6kYkBDHr48jPzUkuL9eIh9JQe7ni3zJySosSSzPy8KZOnaDZO0eiMnaKRwdDDHpyZW5CTWgERdbffORME"
+        "ZnkzAOVEnPNzkzLzEkvyizITc1AUejN2CTAyoACFWKBoYvuUJCDKYAMbdhJqGGMGJ0gPQ5cAA6YeBlQ9l43BwJsJ"
+        "ooepS4AJUw8Tqp4HEBlvZogeFgy3GQA9683gzZSKou0l1HksEG2sGFaBtTGia3tzBgTOerNCtDFj+ApqGyOqtg9Q"
+        "R7JBtLFhaHOAaoPbl9pZO0UD01Eg/6HbCHI8up+xuMwBZC16eILCGD1esMWvN0MpJDyAAenN6s3szeLNlooQYQGL"
+        "QUQY4CyQSrZUYGLiQ6RA78y8FGAy8mZonRI0pWRKkh4AQDuiiQ=="
+    ),
+    "product": (
+        "eNprYJnaz8IABj18+Zl5qaXFevEQekoPf3xAUX6KW2ZOSVFiSWZ+3pTJUzQbp2h0xk7RyGDo4QZJBmfmFuSkVkBk"
+        "3O13zgSBWd4MQHkJ5/zcpMy8xJL8oszEHAzFYDUiKGpQ5Rm7BBgZUIBCLFA0sX1KUgYPSAFXlwAXpgIukAIIymAD"
+        "O+ok1FGMGZxgcyG6GboEGDB1M5Bu/GVjMPBmghjPBNHN1CXAhKmbiXTjH0AkvZkhxjNDdLNgBI4BMFa8GbyZUkm2"
+        "4SU0fFggNrBAdLNieABsAyM5Nrw5AwJnvVkhNrBCdDNjxADUD4yk2/ABGkpsEBvYILrZMGxwgNpAki9SO2unaGA6"
+        "FlNbGzjYGIlRh+l5B6zq2DCjAas6Fsz0hlUdE2ayx6oOS+7Dqo6hFB6i3szeLN6s3mypuESYoSwmsBgw+/Mhyhbv"
+        "zLwUYMb3ZmidEjSlZEqSHgAd8gC+"
+    ),
+    "cube": (
+        "eNqVks9KxDAQxpM2m0bQRcUHEE/rZRFfQGEX9zA371JaNtDAbgO1exT0IFrozfh+voE+gpNM8c9FNyGQ4ZvvNxOS"
+        "uRev7wkLqx9bU+vN7TSn0/WH+WxT6iuzapuiNbbOz+fuxZ0+uEl34yYV6zOf/1IXF29UCRjmjmZ2XZq6aG1jitUv"
+        "I5yBQsfeojHLuV0X5kdlLAwJJJpOrp+71pVPYVcyNPkYmvBqx9fy3Xa3Ii/ZQCZE7oPYllQDmRJ5DDK2pyASzbHk"
+        "iMgDDCJvK4nk+FSRZEbkCQaRpCIyxaf6j9TdnfMyBwkCFKZHyGXAglnhzwrMeJWjmgbVaypE3qk0jtH4e0DB1Euc"
+        "I5CP7tr90R/39BPQZ+Pl"
+    ),
+    "freudenthal": (
+        "eNp1ks1KAzEQxzfZ74JlD168eayXIr6ABUuL5KbnsuzSwAb2Q9YteBH0INqlN+P7+Qh9BKc7qXVNGgKB+ec3M/9k"
+        "XpyvW9vq1mZYiZKvHscxnnJzFs9qvlryssmSfCbypk4aUZXx1VR+yotXOVov5CizNv69KB5y/oTR+fU3JmQWaKc3"
+        "VZGKMmmqWiR57yKz20jV3q/zBUSTd5nCzrwu2VYlI1m4Y6w2snTG6jETpTCKDGkjojOkzwSKsZGhbUR1hpp7c5Bx"
+        "NT+X8EAMcnJjey5ijmZJYcSMeYj5beQYMPK/2t6Yj5inPYaqRs1YgFjQRq4Bo8e8hYgNtGoT5e1YmwMEQ+39FXio"
+        "yNfPEh1DDBSXOcxnHgvYgIV8p9hdIWpQ4M9+70CUw6QODxPORLmEGWXum7yTIJ3Ma7GcVkUi/gw/2qccT8I/1o1M"
+        "YY9/ADmqxxw="
+    ),
+}
+
+
+def _old_pickle_sources():
+    fat = oin.list_to_filtration([(0, [0], 0.2), (1, [1], 0.1), (2, [2], 0.3), (3, [0, 1], 0.9),
+                                  (4, [0, 2], 0.5), (5, [1, 2], 0.8), (6, [0, 1, 2], 1.0)])
+    a = np.array([[1.0, 2.0], [3.0, 0.5]])
+    return {"fat": fat,
+            "product": oin.multiply_filtration(fat, oin.Simplex([10], 0.0)),
+            "cube": oin.cube_filtration(a),
+            "freudenthal": oin.freudenthal_filtration(a, max_dim=2)}
+
+
+@pytest.mark.parametrize("name", sorted(_OLD_PICKLES))
+def test_old_filtration_pickles_still_load(name):
+    fil = _old_pickle_sources()[name]
+    old = pickle.loads(zlib.decompress(base64.b64decode(_OLD_PICKLES[name])))
+    assert type(old) is type(fil)
+    assert old == fil
+    # the current state has no uid index
+    assert len(fil.__getstate__()) == {"fat": 8, "product": 8, "cube": 9, "freudenthal": 9}[name]
+    _assert_roundtrip(fil)
 
 
 def test_common_types():

@@ -458,6 +458,12 @@ def test_duplicate_cells_are_rejected():
     state[1] = list(state[1]) + [oin.Simplex([0, 1], 2.0)]
     with pytest.raises(RuntimeError, match="same uid"):
         type(fil).__new__(type(fil)).__setstate__(tuple(state))
+    # so does unpickling a slim filtration (it stores its cells fat)
+    cf = oin.cube_filtration(np.array([1.0, 2.0, 0.5]))
+    state = list(cf.__getstate__())
+    state[1] = list(state[1]) + [state[1][0]]
+    with pytest.raises(RuntimeError, match="same uid"):
+        type(cf).__new__(type(cf)).__setstate__(tuple(state))
 
 
 def test_cube_opposite_corner_validation():

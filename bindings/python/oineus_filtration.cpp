@@ -98,6 +98,39 @@ nb::ndarray<size_t, nb::numpy> extract_simplices_as_numpy(const Fil& fil, dim_ty
 // instantiates it for all eight slim cell types. The fat Simplex/ProdFiltration bindings are a
 // different (self-contained, no-geometry) pattern and stay hand-written below.
 
+// Pickles in the earlier layout also store the uid -> sorted_id index, as element 3 of the
+// state; it is rebuilt from the cells instead, so the loaders drop it
+template<class Tuple, size_t... I>
+auto without_element_3(const Tuple& t, std::index_sequence<I...>)
+{
+    return std::make_tuple(std::get<(I < 3 ? I : I + 1)>(t)...);
+}
+
+template<class... Ts>
+auto without_stored_uid_index(const std::tuple<Ts...>& t)
+{
+    return without_element_3(t, std::make_index_sequence<sizeof...(Ts) - 1>{});
+}
+
+// Restore a fat or product filtration from its pickle state, built aside so that a rejected
+// state leaves nothing half-constructed in fil. The uid index is rebuilt, which validates the
+// cells.
+template<class Fil, class State>
+void restore_filtration(Fil& fil, const State& t)
+{
+    Fil local;
+    local.negate_ = std::get<0>(t);
+    local.cells_ = std::get<1>(t);
+    local.is_subfiltration_ = std::get<2>(t);
+    local.id_to_sorted_id_ = std::get<3>(t);
+    local.sorted_id_to_id_ = std::get<4>(t);
+    local.dim_first_ = std::get<5>(t);
+    local.dim_last_ = std::get<6>(t);
+    local.kind_ = std::get<7>(t);
+    local.rebuild_uid_index_();
+    new (&fil) Fil(std::move(local));
+}
+
 template<class Policy, class Real>
 struct SlimFilTraits;   // primary template intentionally undefined: each slim cell specializes it
 
@@ -127,6 +160,10 @@ struct SlimFilTraits<oin::Cube<oin_int, D>, Real> {
     static typename Cell::Uid to_slim_uid(const Geometry&, UidArg uid) { return uid; }
 
     using StateTuple = std::tuple<decltype(Fil::negate_), std::vector<FatValue>, decltype(Fil::is_subfiltration_),
+            decltype(Fil::id_to_sorted_id_), decltype(Fil::sorted_id_to_id_),
+            decltype(Fil::dim_first_), decltype(Fil::dim_last_), decltype(Fil::kind_), decltype(Fil::geometry_)>;
+    // the earlier layout, which also stored the uid index (element 3)
+    using OldStateTuple = std::tuple<decltype(Fil::negate_), std::vector<FatValue>, decltype(Fil::is_subfiltration_),
             decltype(Fil::uid_to_sorted_id), decltype(Fil::id_to_sorted_id_), decltype(Fil::sorted_id_to_id_),
             decltype(Fil::dim_first_), decltype(Fil::dim_last_), decltype(Fil::kind_), decltype(Fil::geometry_)>;
 
@@ -134,29 +171,29 @@ struct SlimFilTraits<oin::Cube<oin_int, D>, Real> {
     {
         auto fat = fatten_all<oin_int, D, oin_real>(fil);
         return std::make_tuple(fil.negate_, std::move(fat), fil.is_subfiltration_,
-                fil.uid_to_sorted_id, fil.id_to_sorted_id_, fil.sorted_id_to_id_, fil.dim_first_, fil.dim_last_,
+                fil.id_to_sorted_id_, fil.sorted_id_to_id_, fil.dim_first_, fil.dim_last_,
                 fil.kind_, fil.geometry_);
     }
     static void setstate(Fil& fil, const StateTuple& t)
     {
-        new (&fil) Fil();
-        fil.negate_ = std::get<0>(t);
+        // built aside, so that a rejected state leaves nothing half-constructed in fil
+        Fil local;
+        local.negate_ = std::get<0>(t);
         const auto& fat = std::get<1>(t);
         typename Fil::CellVector slim_cells;
         slim_cells.reserve(fat.size());
         for (const auto& fc : fat) slim_cells.push_back(slim_cube<oin_int, D, oin_real>(fc));
-        fil.cells_ = std::move(slim_cells);
-        fil.is_subfiltration_ = std::get<2>(t);
-        fil.uid_to_sorted_id = std::get<3>(t);
-        fil.id_to_sorted_id_ = std::get<4>(t);
-        fil.sorted_id_to_id_ = std::get<5>(t);
-        fil.dim_first_ = std::get<6>(t);
-        fil.dim_last_ = std::get<7>(t);
-        fil.kind_ = std::get<8>(t);
-        fil.geometry_ = std::get<9>(t);
-        // cube uses the flat uid index, not the (empty) hash above; rebuild it from the
-        // restored cells (setstate bypasses the ctor)
-        fil.rebuild_uid_index_();
+        local.cells_ = std::move(slim_cells);
+        local.is_subfiltration_ = std::get<2>(t);
+        local.id_to_sorted_id_ = std::get<3>(t);
+        local.sorted_id_to_id_ = std::get<4>(t);
+        local.dim_first_ = std::get<5>(t);
+        local.dim_last_ = std::get<6>(t);
+        local.kind_ = std::get<7>(t);
+        local.geometry_ = std::get<8>(t);
+        // setstate bypasses the ctor: build the uid index, which validates the cells
+        local.rebuild_uid_index_();
+        new (&fil) Fil(std::move(local));
     }
 };
 
@@ -187,6 +224,10 @@ struct SlimFilTraits<oin::Simplex<oin_int, oin::FreudenthalAnchorType<oin_int, D
     static typename Cell::Uid to_slim_uid(const Geometry& g, UidArg uid) { return fr_slim_uid_from_comb_uid<oin_int, D>(g, uid); }
 
     using StateTuple = std::tuple<decltype(Fil::negate_), std::vector<FatValue>, decltype(Fil::is_subfiltration_),
+            decltype(Fil::id_to_sorted_id_), decltype(Fil::sorted_id_to_id_),
+            decltype(Fil::dim_first_), decltype(Fil::dim_last_), decltype(Fil::kind_), oin::GridDomain<oin_int, D>>;
+    // the earlier layout, which also stored the uid index (element 3)
+    using OldStateTuple = std::tuple<decltype(Fil::negate_), std::vector<FatValue>, decltype(Fil::is_subfiltration_),
             decltype(Fil::uid_to_sorted_id), decltype(Fil::id_to_sorted_id_), decltype(Fil::sorted_id_to_id_),
             decltype(Fil::dim_first_), decltype(Fil::dim_last_), decltype(Fil::kind_), oin::GridDomain<oin_int, D>>;
 
@@ -194,30 +235,31 @@ struct SlimFilTraits<oin::Simplex<oin_int, oin::FreudenthalAnchorType<oin_int, D
     {
         auto fat = fatten_all_fr<oin_int, D, oin_real>(fil);
         return std::make_tuple(fil.negate_, std::move(fat), fil.is_subfiltration_,
-                fil.uid_to_sorted_id, fil.id_to_sorted_id_, fil.sorted_id_to_id_, fil.dim_first_, fil.dim_last_,
+                fil.id_to_sorted_id_, fil.sorted_id_to_id_, fil.dim_first_, fil.dim_last_,
                 fil.kind_, fil.geometry_.domain);
     }
     static void setstate(Fil& fil, const StateTuple& t)
     {
-        new (&fil) Fil();
-        fil.negate_ = std::get<0>(t);
-        fil.is_subfiltration_ = std::get<2>(t);
-        fil.uid_to_sorted_id = std::get<3>(t);
-        fil.id_to_sorted_id_ = std::get<4>(t);
-        fil.sorted_id_to_id_ = std::get<5>(t);
-        fil.dim_first_ = std::get<6>(t);
-        fil.dim_last_ = std::get<7>(t);
-        fil.kind_ = std::get<8>(t);
+        // built aside, so that a rejected state leaves nothing half-constructed in fil
+        Fil local;
+        local.negate_ = std::get<0>(t);
+        local.is_subfiltration_ = std::get<2>(t);
+        local.id_to_sorted_id_ = std::get<3>(t);
+        local.sorted_id_to_id_ = std::get<4>(t);
+        local.dim_first_ = std::get<5>(t);
+        local.dim_last_ = std::get<6>(t);
+        local.kind_ = std::get<7>(t);
         // FrGeometry is not picklable; rebuild it from the stored GridDomain, then slim the fat
         // cells back against it and rebuild the flat uid index
-        oin::FrGeometry<oin_int, D> frgeom(std::get<9>(t));
-        fil.set_geometry(frgeom);
+        oin::FrGeometry<oin_int, D> frgeom(std::get<8>(t));
+        local.set_geometry(frgeom);
         const auto& fat = std::get<1>(t);
         typename Fil::CellVector slim_cells;
         slim_cells.reserve(fat.size());
         for (const auto& fc : fat) slim_cells.push_back(slim_simplex_from_fr<oin_int, D, oin_real>(fc, frgeom));
-        fil.cells_ = std::move(slim_cells);
-        fil.rebuild_uid_index_();
+        local.cells_ = std::move(slim_cells);
+        local.rebuild_uid_index_();
+        new (&fil) Fil(std::move(local));
     }
 };
 
@@ -264,22 +306,24 @@ struct SlimFilTraits<oin::Simplex<oin_int, oin::BitPacked<oin_int, Word>>, Real>
     }
     static void setstate(Fil& fil, const StateTuple& t)
     {
-        new (&fil) Fil();
-        fil.negate_ = std::get<0>(t);
-        fil.is_subfiltration_ = std::get<2>(t);
-        fil.id_to_sorted_id_ = std::get<3>(t);
-        fil.sorted_id_to_id_ = std::get<4>(t);
-        fil.dim_first_ = std::get<5>(t);
-        fil.dim_last_ = std::get<6>(t);
-        fil.kind_ = std::get<7>(t);
+        // built aside, so that a rejected state leaves nothing half-constructed in fil
+        Fil local;
+        local.negate_ = std::get<0>(t);
+        local.is_subfiltration_ = std::get<2>(t);
+        local.id_to_sorted_id_ = std::get<3>(t);
+        local.sorted_id_to_id_ = std::get<4>(t);
+        local.dim_first_ = std::get<5>(t);
+        local.dim_last_ = std::get<6>(t);
+        local.kind_ = std::get<7>(t);
         oin::PackedGeom geom{std::get<8>(t)};
-        fil.set_geometry(geom);
+        local.set_geometry(geom);
         const auto& fat = std::get<1>(t);
         typename Fil::CellVector slim_cells;
         slim_cells.reserve(fat.size());
         for (const auto& fc : fat) slim_cells.push_back(slim_simplex_from_packed<oin_int, Word, oin_real>(fc, geom));
-        fil.cells_ = std::move(slim_cells);
-        fil.rebuild_uid_index_();
+        local.cells_ = std::move(slim_cells);
+        local.rebuild_uid_index_();
+        new (&fil) Fil(std::move(local));
     }
 };
 
@@ -397,6 +441,10 @@ void register_slim_filtration(nb::module_& m)
             "FiltrationKind tag set by the constructor that built this filtration (or User for hand-built ones).")
         .def("__getstate__", [](const Fil& fil) -> StateTuple { return T::getstate(fil); })
         .def("__setstate__", [](Fil& fil, const StateTuple& t) { T::setstate(fil, t); });
+    if constexpr (requires { typename T::OldStateTuple; })
+        cls.def("__setstate__", [](Fil& fil, const typename T::OldStateTuple& t) {
+            T::setstate(fil, without_stored_uid_index(t));
+        });
 
     // Simplex-vertex extractors (parity with the fat Filtration), for the simplicial slim/packed
     // encodings only -- a slim/packed cell materializes its vertices from the shared geometry.
@@ -438,13 +486,23 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
     using FiltrationStateTuple = std::tuple<decltype(Filtration::negate_),
                                             decltype(Filtration::cells_),
                                             decltype(Filtration::is_subfiltration_),
-                                            decltype(Filtration::uid_to_sorted_id),
                                             decltype(Filtration::id_to_sorted_id_),
                                             decltype(Filtration::sorted_id_to_id_),
                                             decltype(Filtration::dim_first_),
                                             decltype(Filtration::dim_last_),
                                             decltype(Filtration::kind_)
                                            >;
+    // the earlier layout, which also stored the uid index (element 3)
+    using FiltrationOldStateTuple = std::tuple<decltype(Filtration::negate_),
+                                               decltype(Filtration::cells_),
+                                               decltype(Filtration::is_subfiltration_),
+                                               decltype(Filtration::uid_to_sorted_id),
+                                               decltype(Filtration::id_to_sorted_id_),
+                                               decltype(Filtration::sorted_id_to_id_),
+                                               decltype(Filtration::dim_first_),
+                                               decltype(Filtration::dim_last_),
+                                               decltype(Filtration::kind_)
+                                              >;
 
 
     using ProdSimplex = oin::ProductCell<Simplex, Simplex>;
@@ -453,13 +511,23 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
     using ProdFiltrationStateTuple = std::tuple<decltype(ProdFiltration::negate_),
                                                 decltype(ProdFiltration::cells_),
                                                 decltype(ProdFiltration::is_subfiltration_),
-                                                decltype(ProdFiltration::uid_to_sorted_id),
                                                 decltype(ProdFiltration::id_to_sorted_id_),
                                                 decltype(ProdFiltration::sorted_id_to_id_),
                                                 decltype(ProdFiltration::dim_first_),
                                                 decltype(ProdFiltration::dim_last_),
                                                 decltype(ProdFiltration::kind_)
                                                >;
+    // the earlier layout, which also stored the uid index (element 3)
+    using ProdFiltrationOldStateTuple = std::tuple<decltype(ProdFiltration::negate_),
+                                                   decltype(ProdFiltration::cells_),
+                                                   decltype(ProdFiltration::is_subfiltration_),
+                                                   decltype(ProdFiltration::uid_to_sorted_id),
+                                                   decltype(ProdFiltration::id_to_sorted_id_),
+                                                   decltype(ProdFiltration::sorted_id_to_id_),
+                                                   decltype(ProdFiltration::dim_first_),
+                                                   decltype(ProdFiltration::dim_last_),
+                                                   decltype(ProdFiltration::kind_)
+                                                  >;
 
     using oin::VREdge;
 
@@ -606,23 +674,11 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
                 "(or User for hand-built ones).")
             .def("__getstate__", [](const Filtration& fil) -> FiltrationStateTuple {
                   return std::make_tuple(fil.negate_, fil.cells_, fil.is_subfiltration_,
-                      fil.uid_to_sorted_id, fil.id_to_sorted_id_, fil.sorted_id_to_id_, fil.dim_first_, fil.dim_last_,
-                      fil.kind_);
+                      fil.id_to_sorted_id_, fil.sorted_id_to_id_, fil.dim_first_, fil.dim_last_, fil.kind_);
                 })
-            .def("__setstate__", [](Filtration& fil, const FiltrationStateTuple& t) {
-                // built aside, so that a rejected state leaves nothing half-constructed in fil
-                Filtration local;
-                local.negate_ = std::get<0>(t);
-                local.cells_ = std::get<1>(t);
-                local.is_subfiltration_ = std::get<2>(t);
-                // element 3, the stored uid index, is rebuilt instead: that validates the cells
-                local.id_to_sorted_id_ = std::get<4>(t);
-                local.sorted_id_to_id_ = std::get<5>(t);
-                local.dim_first_ = std::get<6>(t);
-                local.dim_last_ = std::get<7>(t);
-                local.kind_ = std::get<8>(t);
-                local.rebuild_uid_index_();
-                new (&fil) Filtration(std::move(local));
+            .def("__setstate__", [](Filtration& fil, const FiltrationStateTuple& t) { restore_filtration(fil, t); })
+            .def("__setstate__", [](Filtration& fil, const FiltrationOldStateTuple& t) {
+                restore_filtration(fil, without_stored_uid_index(t));
             })
     ;
 
@@ -907,23 +963,11 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
                 "(or User for hand-built ones).")
             .def("__getstate__", [](const ProdFiltration& fil) -> ProdFiltrationStateTuple {
                   return std::make_tuple(fil.negate_, fil.cells_, fil.is_subfiltration_,
-                      fil.uid_to_sorted_id, fil.id_to_sorted_id_, fil.sorted_id_to_id_, fil.dim_first_, fil.dim_last_,
-                      fil.kind_);
+                      fil.id_to_sorted_id_, fil.sorted_id_to_id_, fil.dim_first_, fil.dim_last_, fil.kind_);
                 })
-            .def("__setstate__", [](ProdFiltration& fil, const ProdFiltrationStateTuple& t) {
-                // built aside, so that a rejected state leaves nothing half-constructed in fil
-                ProdFiltration local;
-                local.negate_ = std::get<0>(t);
-                local.cells_ = std::get<1>(t);
-                local.is_subfiltration_ = std::get<2>(t);
-                // element 3, the stored uid index, is rebuilt instead: that validates the cells
-                local.id_to_sorted_id_ = std::get<4>(t);
-                local.sorted_id_to_id_ = std::get<5>(t);
-                local.dim_first_ = std::get<6>(t);
-                local.dim_last_ = std::get<7>(t);
-                local.kind_ = std::get<8>(t);
-                local.rebuild_uid_index_();
-                new (&fil) ProdFiltration(std::move(local));
+            .def("__setstate__", [](ProdFiltration& fil, const ProdFiltrationStateTuple& t) { restore_filtration(fil, t); })
+            .def("__setstate__", [](ProdFiltration& fil, const ProdFiltrationOldStateTuple& t) {
+                restore_filtration(fil, without_stored_uid_index(t));
             })
     ;
 
