@@ -24,13 +24,16 @@ static const char* const k_induced_subfiltration_doc =
     "filtration of the masked points, which depends on all of them. Simplicial and cubical\n"
     "filtrations.";
 
-// induced_subfiltration with the vertex mask given as a numpy bool array (the std::vector<bool>
-// overload takes lists)
-using VertexMaskArray = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+// induced_subfiltration with the vertex mask given as a numpy bool array of any stride (the
+// std::vector<bool> overload takes lists)
+using VertexMaskArray = nb::ndarray<const bool, nb::ndim<1>, nb::device::cpu>;
 template<class Fil>
 Fil induced_subfiltration_from_array(Fil& fil, VertexMaskArray mask, int n_threads)
 {
-    std::vector<bool> vertex_mask(mask.data(), mask.data() + mask.shape(0));
+    auto view = mask.view();
+    std::vector<bool> vertex_mask(view.shape(0));
+    for(size_t i = 0; i < vertex_mask.size(); ++i)
+        vertex_mask[i] = view(i);
     return fil.induced_subfiltration(vertex_mask, n_threads);
 }
 

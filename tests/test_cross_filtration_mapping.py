@@ -188,6 +188,51 @@ def test_kicr_vertex_map_on_cropped_grid():
     assert _kicr(K, L, vertex_map=vertex_map) == _kicr(K_fat, L_ref)
 
 
+@pytest.mark.parametrize("shape,crop", [((4,), (slice(1, 3),)), ((6, 6), (slice(1, 4), slice(2, 5)))])
+def test_converted_grid_crop_is_partial(shape, crop):
+    # a fat Freudenthal crop converted into K's slim encoding lives on K's grid, where it is not
+    # complete: its reductions must not detect apparent pairs, which look up cofacets
+    # enumerated from the grid
+    a = np.random.default_rng(5).random(shape)
+    K = oin.freudenthal_filtration(a, max_dim=len(shape))
+    L = oin.freudenthal_filtration(a[crop], max_dim=len(shape), slim=False)
+    k_vertex = {c.value: c.vertices[0] for c in K.cells() if c.dim == 0}
+    vertex_map = [k_vertex[val] for _, val in sorted((c.vertices[0], c.value) for c in L.cells() if c.dim == 0)]
+    with pytest.warns(oin.EncodingConversionWarning):
+        r = oin.compute_kernel_image_cokernel_reduction(K, L, vertex_map=vertex_map)
+    assert type(r.fil_L) is type(K)
+    max_dim = len(shape)
+    for dualize in (False, True):
+        expected = _dgms(oin.reduce(L, dualize=dualize).diagram(L), max_dim)
+        for n_threads in (1, 2):
+            for apparent in (False, True):
+                for compute_v in (False, True):
+                    d = oin.reduce(r.fil_L, dualize=dualize, n_threads=n_threads, compute_v=compute_v,
+                                   use_apparent_pairs=apparent)
+                    assert _dgms(d.diagram(r.fil_L), max_dim) == expected
+
+
+def test_converted_non_complex_is_rejected():
+    # a triangle without one of its edges is not a complex; converting it for KICR must not
+    # hide the missing facet
+    rng = np.random.default_rng(6)
+    K = oin.vr_filtration(rng.random((5, 2)), max_dim=2, max_diameter=10.0)
+    assert "Packed" in type(K).__name__
+    L = oin.list_to_filtration([(0, [0], 0.0), (1, [1], 0.0), (2, [2], 0.0), (3, [0, 1], 1.0),
+                                (4, [1, 2], 1.0), (5, [0, 1, 2], 2.0)])
+    with pytest.raises(IndexError):
+        oin.reduce(L)
+    with pytest.warns(oin.EncodingConversionWarning), pytest.raises(IndexError):
+        _kicr(K, L)
+    # the same into a slim Freudenthal K, whose converted copies are marked partial
+    K = oin.freudenthal_filtration(rng.random((3, 3)), max_dim=2)
+    t = [c for c in K.cells() if c.dim == 2][0].vertices
+    L = oin.list_to_filtration([(0, [t[0]], 0.0), (1, [t[1]], 0.0), (2, [t[2]], 0.0),
+                                (3, [t[0], t[1]], 1.0), (4, [t[1], t[2]], 1.0), (5, list(t), 2.0)])
+    with pytest.warns(oin.EncodingConversionWarning), pytest.raises(RuntimeError, match="not a complex"):
+        _kicr(K, L)
+
+
 def test_kicr_errors():
     rng = np.random.default_rng(4)
     A = rng.random((5, 2))
@@ -323,6 +368,11 @@ def test_induced_subfiltration_vr_is_vr_of_the_subset():
     assert type(L) is type(K)
     assert _cell_set(L) == _cell_set(oin.vr_filtration(X[:12], **kw))
     assert _cell_set(K.induced_subfiltration(in_A.tolist(), n_threads=4)) == _cell_set(L)
+    # strided masks: a column of a 2-D array, and a negative stride
+    mask2d = np.zeros((30, 2), dtype=bool)
+    mask2d[:, 0] = in_A
+    assert _cell_set(K.induced_subfiltration(mask2d[:, 0])) == _cell_set(L)
+    assert _cell_set(K.induced_subfiltration(np.ascontiguousarray(in_A[::-1])[::-1])) == _cell_set(L)
     # restricted from K: same encoding, same values, and K's order on ties, so KICR needs no
     # re-encoding or re-sorting
     in_K = np.asarray(K.sorted_ids_by_raw_uids(L.raw_uids()))

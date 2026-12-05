@@ -1652,7 +1652,11 @@ namespace oineus {
         To result;
         result.negate_ = src.negate_;
         result.cells_ = std::move(cells);
-        result.is_subfiltration_ = src.is_subfiltration_;
+        // complete in its own geometry does not mean complete in geom (e.g. a crop of geom's
+        // grid). That matters to apparent pairs, which look up cofacets enumerated from the
+        // geometry and exist only for cells with a direct coboundary, so mark only those partial.
+        // The flag also lets boundaries skip absent facets; that is checked once below.
+        result.is_subfiltration_ = src.is_subfiltration_ or HasDirectCoboundary<CellTo>::value;
         result.kind_ = src.kind_;
         result.geometry_ = geom;
         result.id_to_sorted_id_ = src.id_to_sorted_id_;
@@ -1660,6 +1664,21 @@ namespace oineus {
         result.dim_first_ = src.dim_first_;
         result.dim_last_ = src.dim_last_;
         result.rebuild_uid_index_();
+        if (result.is_subfiltration_ and not src.is_subfiltration_) {
+            // the source claimed to be a complex: a missing facet must not be skipped silently
+            std::vector<Int> col;
+            for(size_t s = 0; s < result.size(); ++s) {
+                if (s % 4096 == 0 and oineus::interrupted())
+                    throw oineus::interrupted_exception{};
+                col.clear();
+                try {
+                    result.emit_boundary_col_(result.cells_[s], /*missing_ok=*/false, col);
+                } catch (const std::out_of_range&) {
+                    throw std::runtime_error("cannot convert " + describe_cell(src, s)
+                            + ": one of its facets is missing, so the filtration being converted is not a complex");
+                }
+            }
+        }
         return result;
     }
 

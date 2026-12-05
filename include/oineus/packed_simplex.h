@@ -154,7 +154,8 @@ struct BitPacked {
         assert(std::is_sorted(sorted_vertices.begin(), sorted_vertices.end()));
     }
 
-    static Word field_mask(int bits) { return (static_cast<Word>(1) << bits) - 1; }
+    // ~(~0 << bits): no signed overflow for a signed Word at bits == 63
+    static Word field_mask(int bits) { return ~(~static_cast<Word>(0) << bits); }
 
     template<class Vec>
     static Word pack(const Vec& sorted_vertices, int bits)

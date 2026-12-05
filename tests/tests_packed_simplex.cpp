@@ -180,6 +180,17 @@ TEST_CASE("bit-packed simplex: full signed word gives canonical face UIDs")
     REQUIRE(actual == expected);
 }
 
+TEST_CASE("bit-packed simplex: one 63-bit field in a signed word")
+{
+    // max_dim == 0 fills the word with a single 63-bit field; its mask must be formed without
+    // signed overflow
+    using SignedPacked = oineus::BitPacked<Int, std::int64_t>;
+    const PackedGeom g{63};
+    const SignedPacked v(std::vector<Int>{5}, g.bits);
+    REQUIRE(v.vertices(g) == std::vector<Int>{5});
+    REQUIRE(SignedPacked::field_mask(63) == std::numeric_limits<std::int64_t>::max());
+}
+
 // vertices_from_simplex_uid is the inverse of simplex_uid: it recovers the ascending
 // vertex set from the universal combinatorial uid. It is the Python-facing uid-contract
 // translation -- a (fat) simplex's uid decodes back to vertices, which the slim/packed
