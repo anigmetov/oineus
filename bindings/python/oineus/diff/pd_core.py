@@ -413,7 +413,7 @@ class KICRForward:
 
 
 def kicr_forward(fil_K, fil_L, *, kernel, image, cokernel,
-                 include_zero_persistence, n_threads):
+                 include_zero_persistence, n_threads, vertex_map=None):
     """Run the C++ ker/im/cok reduction for the inclusion L -> K and
     collect the finite index diagrams of the requested families as numpy.
 
@@ -424,7 +424,8 @@ def kicr_forward(fil_K, fil_L, *, kernel, image, cokernel,
     through the native VJP of the gather (a scatter-add) and no custom
     backward is needed. Zero-persistence pairs are dropped unless
     include_zero_persistence is True, mirroring the non-diff KICR
-    diagrams.
+    diagrams. vertex_map (None: identity) relabels L's vertices, as in
+    compute_kernel_image_cokernel_reduction.
     """
     # late import: the facade lives in the package __init__, which is fully
     # initialized by the time oineus.diff loads, but keeping the import here
@@ -446,7 +447,8 @@ def kicr_forward(fil_K, fil_L, *, kernel, image, cokernel,
     params.include_zero_persistence = bool(include_zero_persistence)
     params.n_threads = max(1, int(n_threads) if n_threads is not None else 1)
 
-    kicr = compute_kernel_image_cokernel_reduction(fil_K, fil_L, params)
+    kicr = compute_kernel_image_cokernel_reduction(fil_K, fil_L, params,
+                                                   vertex_map=vertex_map)
 
     # finite points of every family live in dims [0, max_dim): a finite pair
     # always involves a (dim+1)-cell (the death cell for image/cokernel, both

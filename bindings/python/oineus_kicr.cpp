@@ -90,7 +90,8 @@ void init_oineus_kicr_class(nb::module_& m, const std::string& class_name)
     using KICR = oin::KerImCokReduced<Cell, oin_real>;
 
     auto cls = nb::class_<KICR>(m, class_name.c_str())
-            .def(nb::init<const Fil&, const Fil&, oin::KICRParams&>(), nb::arg("K"), nb::arg("L"), nb::arg("params"),
+            .def(nb::init<const Fil&, const Fil&, oin::KICRParams&, const std::vector<oin_int>&>(),
+                 nb::arg("K"), nb::arg("L"), nb::arg("params"), nb::arg("vertex_map")=std::vector<oin_int>{},
                  nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
             .def("domain_diagrams", [](const KICR& self) { return PyOineusDiagrams<oin_real>(self.get_domain_diagrams()); })
             .def("codomain_diagrams", [](const KICR& self) { return PyOineusDiagrams<oin_real>(self.get_codomain_diagrams()); })

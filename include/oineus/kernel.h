@@ -35,6 +35,10 @@ struct KICRParams {
     ReductionParams params_ker;
     ReductionParams params_im;
     ReductionParams params_cok;
+    // check that K and L assign equal values to every shared cell (KICR assumes g = f|L)
+    bool check_shared_values {false};
+    // validate vertex_map up front: injective, and every entry is a vertex of K
+    bool check_vertex_map {false};
 };
 
 inline std::ostream& operator<<(std::ostream& out, const KICRParams& p)
@@ -45,6 +49,8 @@ inline std::ostream& operator<<(std::ostream& out, const KICRParams& p)
     out << ", codomain = " << p.codomain;
     out << ", include_zero_persistence = " << p.include_zero_persistence;
     out << ", verbose = " << p.verbose;
+    out << ", check_shared_values = " << p.check_shared_values;
+    out << ", check_vertex_map = " << p.check_vertex_map;
     out << ", n_threads = " << p.n_threads;
     out << ", params_f = " << p.params_f;
     out << ", params_g = " << p.params_g;
@@ -64,6 +70,8 @@ inline bool operator==(const KICRParams& a, const KICRParams& b)
         && a.include_zero_persistence == b.include_zero_persistence
         && a.verbose == b.verbose
         && a.sanity_check == b.sanity_check
+        && a.check_shared_values == b.check_shared_values
+        && a.check_vertex_map == b.check_vertex_map
         && a.n_threads == b.n_threads
         && a.params_f == b.params_f
         && a.params_g == b.params_g
@@ -278,9 +286,11 @@ public:
     // expensive kernel/image/cokernel reduction only to overwrite the result.
     KerImCokReduced() = default;
 
-    // parameters: complex K, a subcomplex L, reduction params
+    // parameters: complex K, a subcomplex L, reduction params. vertex_map relabels L's
+    // vertices: L's vertex v is K's vertex vertex_map[v]; empty means the identity.
     KerImCokReduced(const Fil& K, const Fil& L,
-                    KICRParams& params)
+                    KICRParams& params,
+                    const std::vector<Int>& vertex_map = {})
             :
             fil_K_(K),
             fil_L_(L),
@@ -297,16 +307,15 @@ public:
     {
         if (params_.verbose) { std::cerr << "Performing kernel, image, cokernel reduction, reduction parameters: " << params << std::endl; }
 
-        // all cells in L must be present in K
-        if (params_.sanity_check) {
-            if (!std::all_of(fil_L_.cells().begin(), fil_L_.cells().end(), [&](const typename Fil::Cell& cell) { return fil_K_.contains_cell_with_uid(cell.get_uid()); }))
-                throw std::runtime_error("Ker-Im-Cok: L is not a subcomplex of K");
-        } else
-            assert(std::all_of(fil_L_.cells().begin(), fil_L_.cells().end(), [&](const typename Fil::Cell& cell) { return fil_K_.contains_cell_with_uid(cell.get_uid()); }));
-
         // rough counting check, also in Release mode
         if (fil_K_.size() < fil_L_.size())
             throw std::runtime_error("second argument L must be a subcomplex of the first argument K");
+
+        if (fil_K_.negate() != fil_L_.negate())
+            throw std::runtime_error("Ker-Im-Cok: K and L must have the same negate (filtration direction)");
+
+        if (params_.check_vertex_map)
+            check_vertex_map(vertex_map, fil_K_);
 
         if (params_.n_threads > 1) {
             // propagate the top-level thread count only into nested params the user
@@ -317,16 +326,70 @@ public:
                     p->n_threads = params_.n_threads;
         }
 
+        // Match L's cells in K by vertex set: raw uids when K and L share a geometry and no
+        // vertex_map is given, re-encoding otherwise (e.g. bit-packed L and K built on
+        // different numbers of points pack vertex ids with different field widths).
         CALI_MARK_BEGIN("sorted_L_to_sorted_K");
-        for(size_t fil_L_idx = 0 ; fil_L_idx < fil_L_.size() ; fil_L_idx++) {//getting sorted L to sorted K is relatively easy
-            sorted_L_to_sorted_K_[fil_L_idx] = fil_K_.get_sorted_id_by_uid(fil_L_.get_cell(fil_L_idx).get_uid());
-        }
+        std::vector<Int> L_in_K = map_sorted_ids(fil_L_, fil_K_, vertex_map, params_.n_threads);
         CALI_MARK_END("sorted_L_to_sorted_K");
+
+        for(size_t i = 0 ; i < fil_L_.size() ; i++) {
+            if (L_in_K[i] < 0)
+                throw std::runtime_error("Ker-Im-Cok: L is not a subcomplex of K: " + describe_cell(fil_L_, i)
+                        + " of L is not in K. "
+                        + (vertex_map.empty() ? "L's vertex v must be K's vertex v (pass vertex_map otherwise), "
+                                              : "Check vertex_map (L's vertex v is K's vertex vertex_map[v]), ")
+                        + "and L must really be a subcomplex: e.g. the alpha complex of A is not a subcomplex of "
+                          "the alpha complex of A + B");
+            const size_t k = static_cast<size_t>(L_in_K[i]);
+            // distinct cells of L have distinct vertex sets, so they can only share a cell of K
+            // if vertex_map merges vertices; sorted_K_to_sorted_L_ marks the cells seen so far
+            // and is filled for real below, after the optional re-sort
+            if (sorted_K_to_sorted_L_[k] != k_invalid_index)
+                throw std::invalid_argument("Ker-Im-Cok: two cells of L map to the same cell of K; vertex_map is not injective");
+            sorted_K_to_sorted_L_[k] = i;
+            if (params_.check_shared_values and fil_K_.get_cell_value(k) != fil_L_.get_cell_value(i)) {
+                std::stringstream ss;
+                ss.precision(std::numeric_limits<Real>::max_digits10);
+                ss << "Ker-Im-Cok: K and L assign different values to " << describe_cell(fil_L_, i) << " of L ("
+                   << fil_K_.get_cell_value(k) << " in K, " << fil_L_.get_cell_value(i)
+                   << " in L); L's values must be K's values restricted to L";
+                throw std::runtime_error(ss.str());
+            }
+        }
+
+        // The algorithm needs L's order to be K's order restricted to L, ties included: it
+        // combines L's reduction (in L's order) with K's (where L's cells sit in K's order).
+        // Independently built filtrations agree, but a vertex_map that permutes vertices (or a
+        // hand-built L) can order tied cells differently, which silently gives wrong
+        // diagrams. fil_L_ is our own copy, so re-sort it into K's order. That order is a
+        // valid filtration of L as long as L's values are K's restricted to L.
+        if (std::adjacent_find(L_in_K.begin(), L_in_K.end(), std::greater_equal<Int>()) != L_in_K.end()) {
+            std::vector<size_t> new_to_old(fil_L_.size());
+            std::iota(new_to_old.begin(), new_to_old.end(), 0);
+            std::sort(new_to_old.begin(), new_to_old.end(),
+                    [&L_in_K](size_t a, size_t b) { return L_in_K[a] < L_in_K[b]; });
+            if (params_.verbose) std::cerr << "re-sorting the copy of L into K's order" << std::endl;
+            fil_L_.permute_cells(new_to_old);
+            std::vector<Int> sorted_L_in_K(L_in_K.size());
+            for(size_t s = 0; s < new_to_old.size(); ++s)
+                sorted_L_in_K[s] = L_in_K[new_to_old[s]];
+            L_in_K = std::move(sorted_L_in_K);
+            // K's order restricted to L is a filtration order of L only if L's values are K's;
+            // otherwise the re-sorted copy is out of value order and L's diagrams would be wrong
+            for(size_t s = 1; s < fil_L_.size(); ++s)
+                if (fil_L_.cells()[s].dim() == fil_L_.cells()[s - 1].dim()
+                        and fil_L_.cmp(fil_L_.get_cell_value(s), fil_L_.get_cell_value(s - 1)))
+                    throw std::runtime_error("Ker-Im-Cok: L orders its cells differently from K, and L's values are not "
+                            "K's values restricted to L (first seen at " + describe_cell(fil_L_, s)
+                            + " of L, sorted_id in L re-sorted into K's order)");
+        }
 
         CALI_MARK_BEGIN("sorted_K_to_sorted_L");
         for(size_t i = 0 ; i < fil_L_.size() ; i++) {
-            //for cells in K which are also in L, set the sorted id, which we can get from sorted L to sorted K
-            sorted_K_to_sorted_L_[sorted_L_to_sorted_K_[i]] = i;
+            const size_t k = static_cast<size_t>(L_in_K[i]);
+            sorted_L_to_sorted_K_[i] = k;
+            sorted_K_to_sorted_L_[k] = i;
         }
         CALI_MARK_END("sorted_K_to_sorted_L");
 

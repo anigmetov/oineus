@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <limits>
+#include <optional>
 #include <vector>
 #include <ostream>
 #include <algorithm>
@@ -234,6 +235,21 @@ struct Fat {
 
     const IdxVector& get_vertices() const { return vertices_; }
 
+    // The vertex ids as a plain vector -- the accessor the geometry-bearing encodings
+    // provide, so cross-filtration code decodes every simplicial encoding the same way.
+    // The geometry is unused.
+    std::vector<Int> vertices(const NoGeometry&) const { return {vertices_.begin(), vertices_.end()}; }
+
+    // uid of the simplex on these vertex ids (ascending, distinct), or nullopt if no fat
+    // simplex has them: a negative id, or more vertices than the 4-bit size tag of
+    // simplex_uid can record
+    static std::optional<Uid> try_encode(const std::vector<Int>& sorted_vertices, const NoGeometry&)
+    {
+        if (sorted_vertices.empty() or sorted_vertices.size() > 14 or sorted_vertices.front() < 0)
+            return std::nullopt;
+        return simplex_uid<Int>(sorted_vertices);
+    }
+
     Boundary boundary() const
     {
         Boundary boundary;
@@ -378,6 +394,15 @@ struct Simplex {
         return enc_.vertices(geom);
     }
 
+    // uid, in this encoding and geometry, of the simplex on these vertex ids (ascending,
+    // distinct), or nullopt if the geometry cannot hold it; see each encoding's try_encode
+    template<class E = Enc>
+    static auto try_encode(const std::vector<Int>& sorted_vertices, const Geometry& geom)
+            -> decltype(E::try_encode(sorted_vertices, geom))
+    {
+        return E::try_encode(sorted_vertices, geom);
+    }
+
     // create a new simplex by joining with vertex and assign id to it (Fat-only, see above)
     template<class E = Enc, std::enable_if_t<std::is_same_v<typename E::Geometry, NoGeometry>, int> = 0>
     Simplex join(Int new_id, Int vertex) const
@@ -441,6 +466,8 @@ std::ostream& operator<<(std::ostream& out, const Simplex<I, E>& s)
 template<class Int, class Enc> struct HasPackedBoundary<Simplex<Int, Enc>> : HasPackedBoundary<Enc> {};
 template<class Int, class Enc> struct HasDirectCoboundary<Simplex<Int, Enc>> : HasDirectCoboundary<Enc> {};
 template<class Int, class Enc> struct UsesDenseUidIndex<Simplex<Int, Enc>> : UsesDenseUidIndex<Enc> {};
+template<class Int, class Enc> struct VertexIdsIndependentOfGeometry<Simplex<Int, Enc>> : VertexIdsIndependentOfGeometry<Enc> {};
+template<class Int> struct VertexIdsIndependentOfGeometry<Fat<Int>> : std::true_type {};
 }
 
 namespace std {

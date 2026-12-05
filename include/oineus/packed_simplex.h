@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <ostream>
 #include <vector>
 #include <unordered_set>
@@ -111,6 +112,22 @@ struct BitPacked {
         return w;
     }
 
+    // Packed word of the simplex on these vertex ids (ascending, distinct), or nullopt if it
+    // does not fit this geometry: more fields than the word holds, or a vertex id that is
+    // negative or needs more than `bits` bits. Packing such a simplex anyway would spill into
+    // the neighbouring field and alias a different cell (pack({32}) == pack({0, 1}) at 5 bits).
+    static std::optional<Word> try_encode(const std::vector<Int>& sorted_vertices, const Geometry& g)
+    {
+        if (sorted_vertices.empty()
+                or sorted_vertices.size() * static_cast<size_t>(g.bits) > 8 * sizeof(Word))
+            return std::nullopt;
+        const bool field_holds_any_int = static_cast<size_t>(g.bits) >= 8 * sizeof(Int) - 1;
+        for (Int v : sorted_vertices)
+            if (v < 0 or (not field_holds_any_int and (v >> g.bits) != 0))
+                return std::nullopt;
+        return pack(sorted_vertices, g.bits);
+    }
+
     dim_type dim() const { return dim_; }
 
     Word get_uid() const { return uid_; }
@@ -186,5 +203,9 @@ template<class Int, class Word>
 struct HasDirectCoboundary<BitPacked<Int, Word>> : std::false_type {};
 template<class Int, class Word>
 struct UsesDenseUidIndex<BitPacked<Int, Word>> : std::false_type {};
+// vertex ids are point indices, so filtrations packed with different field widths can be
+// matched by re-packing a cell's vertex ids
+template<class Int, class Word>
+struct VertexIdsIndependentOfGeometry<BitPacked<Int, Word>> : std::true_type {};
 
 } // namespace oineus

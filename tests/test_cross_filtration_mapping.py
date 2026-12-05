@@ -1,0 +1,262 @@
+"""Matching the cells of two filtrations by vertex set.
+
+KICR, relative diagrams, min_filtration and the induced matching find the cells of one
+filtration in another. Raw uids are internal to an encoding: bit-packed VR filtrations on
+different numbers of points pack vertex ids into fields of different widths, so comparing
+their raw uids aliases cells (L's edge [0, 1] at 2 bits is K's vertex [4] at 5 bits). These
+tests check that the packed results now equal the fat ones, the vertex_map relabelling, the
+grid cases, and the error messages.
+"""
+import numpy as np
+import pytest
+
+import oineus as oin
+
+
+FAMILIES = ("kernel", "image", "cokernel")
+
+
+def _dgms(dgms, max_dim):
+    # value diagrams per dimension, as sorted lists of rounded (birth, death) tuples
+    return {d: sorted(map(tuple, np.round(np.asarray(dgms.in_dimension(d)), 10).tolist()))
+            for d in range(max_dim + 1)}
+
+
+def _kicr(K, L, vertex_map=None, **flags):
+    params = oin.KICRParams(kernel=True, image=True, cokernel=True, **flags)
+    r = oin.compute_kernel_image_cokernel_reduction(K, L, params, vertex_map=vertex_map)
+    max_dim = int(K.max_dim)
+    return {fam: _dgms(getattr(r, fam + "_diagrams")(), max_dim) for fam in FAMILIES}
+
+
+def _packed_bits(fil):
+    # the last element of a packed filtration's pickle state is its PackedGeom bits
+    return fil.__getstate__()[-1]
+
+
+@pytest.mark.parametrize("n_a,n_b,max_dim", [
+    (4, 16, 1),     # the triage repro: 2-bit L, 5-bit K; aliased silently before
+    (3, 14, 2),     # 2-bit L, 5-bit K, with triangles
+    (8, 1, 1),      # 3 bits vs 4 bits, right at the boundary
+    (16, 1, 2),     # 4 bits vs 5 bits
+])
+def test_kicr_packed_on_different_point_counts_matches_fat(n_a, n_b, max_dim):
+    rng = np.random.default_rng(n_a * 100 + n_b)
+    A = rng.random((n_a, 2))
+    AB = np.vstack([A, rng.random((n_b, 2))])
+    kw = dict(max_dim=max_dim, max_diameter=0.7)
+
+    L = oin.vr_filtration(A, **kw)
+    K = oin.vr_filtration(AB, **kw)
+    assert type(L) is type(K)
+    assert _packed_bits(L) != _packed_bits(K)       # the case that used to alias
+
+    L_fat = oin.vr_filtration(A, packed=False, **kw)
+    K_fat = oin.vr_filtration(AB, packed=False, **kw)
+    assert _kicr(K, L) == _kicr(K_fat, L_fat)
+
+
+def test_kicr_parallel_mapping_matches_serial():
+    rng = np.random.default_rng(1)
+    A = rng.random((20, 2))
+    AB = np.vstack([A, rng.random((30, 2))])
+    kw = dict(max_dim=2, max_diameter=0.4)
+    K, L = oin.vr_filtration(AB, **kw), oin.vr_filtration(A, **kw)
+    serial = _kicr(K, L)
+    params = oin.KICRParams(kernel=True, image=True, cokernel=True, n_threads=4)
+    r = oin.compute_kernel_image_cokernel_reduction(K, L, params)
+    assert {fam: _dgms(getattr(r, fam + "_diagrams")(), 2) for fam in FAMILIES} == serial
+
+
+@pytest.mark.parametrize("packed", [True, False])
+def test_kicr_vertex_map_permuted_subsample(packed):
+    rng = np.random.default_rng(2)
+    X = rng.random((15, 2))
+    idx = rng.permutation(15)[:7]
+    kw = dict(max_dim=2, max_diameter=0.6, packed=packed)
+
+    K = oin.vr_filtration(X, **kw)
+    L = oin.vr_filtration(X[idx], **kw)          # L's vertex v is X[idx[v]]
+
+    # reference: the induced subcomplex of the fat K on idx, which is VR(X[idx]) in K's numbering
+    K_fat = oin.vr_filtration(X, max_dim=2, max_diameter=0.6, packed=False)
+    in_idx = set(int(i) for i in idx)
+    L_ref = K_fat.subfiltration(lambda s: all(v in in_idx for v in s.vertices))
+
+    expected = _kicr(K_fat, L_ref)
+    assert _kicr(K, L, vertex_map=idx) == expected
+    assert _kicr(K, L, vertex_map=list(idx), check_vertex_map=True) == expected
+
+    # the permutation breaks L's tie order among vertices (all at value 0), so the reduction
+    # re-sorts its own copy of L into K's order; the caller's L is untouched
+    L_before = [(list(c.vertices), c.value) for c in L.cells()]
+    r = oin.compute_kernel_image_cokernel_reduction(K, L, oin.KICRParams(), vertex_map=idx)
+    assert np.all(np.diff(np.asarray(r.sorted_L_to_sorted_K())) > 0)
+    assert [(list(c.vertices), c.value) for c in L.cells()] == L_before
+    L_copy = [(list(c.vertices), c.value) for c in r.fil_L.cells()]
+    assert L_copy != L_before                                  # the copy was re-sorted
+    assert sorted((tuple(v), x) for v, x in L_copy) == sorted((tuple(v), x) for v, x in L_before)
+
+    # without the map L's vertices are read as K's vertices 0..6: L's cells are then either
+    # missing from K or carry different values there
+    with pytest.raises(RuntimeError, match="not a subcomplex|different values"):
+        _kicr(K, L, check_shared_values=True)
+
+
+def test_kicr_resort_requires_consistent_values():
+    # a permuting vertex_map forces the re-sort; if L's values are not K's, the re-sorted
+    # copy would be out of value order, which must be an error, not wrong diagrams
+    rng = np.random.default_rng(8)
+    X = rng.random((10, 2))
+    idx = np.array([3, 1, 7, 0, 5])
+    kw = dict(max_dim=1, max_diameter=10.0)
+    K = oin.vr_filtration(X, **kw)
+    L_noisy = oin.vr_filtration(X[idx] + 0.1 * rng.standard_normal((5, 2)), **kw)
+    with pytest.raises(RuntimeError, match="orders its cells differently"):
+        _kicr(K, L_noisy, vertex_map=idx)
+    with pytest.raises(RuntimeError, match="different values"):
+        _kicr(K, L_noisy, vertex_map=idx, check_shared_values=True)
+
+
+def test_kicr_vertex_map_on_cropped_grid():
+    rng = np.random.default_rng(3)
+    a = rng.random((6, 7))
+    crop = a[1:5, 2:6]
+    K = oin.freudenthal_filtration(a, max_dim=2)
+    L = oin.freudenthal_filtration(crop, max_dim=2)
+
+    # lower-star values are distinct, so a vertex is identified by its value
+    k_vertex = {c.value: c.vertices[0] for c in K.cells() if c.dim == 0}
+    l_vertices = sorted((c.vertices[0], c.value) for c in L.cells() if c.dim == 0)
+    vertex_map = [k_vertex[val] for _, val in l_vertices]
+
+    # different grids: without a map, equal vertex ids are not the same vertex
+    with pytest.raises(RuntimeError, match="different grids"):
+        _kicr(K, L)
+
+    # reference: the Freudenthal triangulation is translation invariant, so the crop's
+    # complex is the subcomplex of the full grid's complex spanned by the crop's vertices
+    K_fat = oin.freudenthal_filtration(a, max_dim=2, slim=False)
+    in_crop = set(vertex_map)
+    L_ref = K_fat.subfiltration(lambda s: all(v in in_crop for v in s.vertices))
+    assert _kicr(K, L, vertex_map=vertex_map) == _kicr(K_fat, L_ref)
+
+
+def test_kicr_errors():
+    rng = np.random.default_rng(4)
+    A = rng.random((5, 2))
+    AB = np.vstack([A, rng.random((10, 2))])
+    kw = dict(max_dim=1, max_diameter=2.0)
+    K, L = oin.vr_filtration(AB, **kw), oin.vr_filtration(A, **kw)
+
+    # L has edges that K lacks (K uses a smaller threshold)
+    K_sparse = oin.vr_filtration(AB, max_dim=1, max_diameter=0.2)
+    with pytest.raises(RuntimeError, match="not a subcomplex"):
+        _kicr(K_sparse, L)
+
+    with pytest.raises(ValueError, match="no entry for vertex"):
+        _kicr(K, L, vertex_map=[0, 1, 2])
+    with pytest.raises(ValueError, match="no entry for vertex"):
+        _kicr(K, L, vertex_map=[0, 1, 2], n_threads=4)           # parallel error path
+    with pytest.raises(ValueError, match="negative"):
+        _kicr(K, L, vertex_map=[0, 1, 2, 3, -1])
+    # two vertices of an edge sent to one vertex
+    with pytest.raises(ValueError, match="not injective"):
+        _kicr(K, L, vertex_map=[0, 1, 2, 3, 3])
+
+    # a map that merges two vertices that share no cell is caught when their cells collide
+    iso = dict(max_dim=1, max_diameter=1e-9)        # vertices only
+    K_iso, L_iso = oin.vr_filtration(AB, **iso), oin.vr_filtration(A, **iso)
+    with pytest.raises(ValueError, match="same cell of K"):
+        _kicr(K_iso, L_iso, vertex_map=[0, 1, 2, 3, 3])
+    # ... also when the map permutes, which would otherwise trigger the re-sort first
+    with pytest.raises(ValueError, match="same cell of K"):
+        _kicr(K_iso, L_iso, vertex_map=[4, 1, 2, 3, 1])
+    # ... and up front with check_vertex_map
+    with pytest.raises(ValueError, match="not injective"):
+        _kicr(K_iso, L_iso, vertex_map=[0, 1, 2, 3, 3], check_vertex_map=True)
+    with pytest.raises(ValueError, match="not a vertex"):
+        _kicr(K, L, vertex_map=[0, 1, 2, 3, 100], check_vertex_map=True)
+
+    with pytest.raises(TypeError, match="vertex_map"):
+        _kicr(K, L, vertex_map=[0.0, 1.0, 2.0, 3.0, 4.0])
+
+    # K and L must agree on the filtration direction
+    cells = [oin.Simplex([0], 0.0), oin.Simplex([1], 0.0), oin.Simplex([0, 1], 1.0)]
+    with pytest.raises(RuntimeError, match="same negate"):
+        _kicr(oin.Filtration(cells), oin.Filtration(cells, negate=True))
+
+    # cubes: no vertex relabelling
+    a = rng.random((4, 4))
+    K_cube = oin.cube_filtration(a)
+    with pytest.raises(ValueError, match="only for simplicial"):
+        _kicr(K_cube, K_cube, vertex_map=list(range(16)))
+
+
+def test_kicr_check_shared_values():
+    rng = np.random.default_rng(5)
+    A = rng.random((5, 2))
+    AB = np.vstack([A, rng.random((5, 2))])
+    kw = dict(max_dim=1, max_diameter=10.0)
+    K = oin.vr_filtration(AB, **kw)
+    L_scaled = oin.vr_filtration(2.0 * A, **kw)     # same cells, different values
+
+    _kicr(K, L_scaled)                               # off by default: not checked
+    with pytest.raises(RuntimeError, match="different values"):
+        _kicr(K, L_scaled, check_shared_values=True)
+    L = oin.vr_filtration(A, **kw)
+    assert _kicr(K, L, check_shared_values=True) == _kicr(K, L)
+
+
+def test_relative_diagrams_packed_on_different_point_counts():
+    rng = np.random.default_rng(6)
+    X = rng.random((12, 2))
+    kw = dict(max_dim=2, max_diameter=0.6)
+    fil, rel = oin.vr_filtration(X, **kw), oin.vr_filtration(X[:5], **kw)
+    assert _packed_bits(fil) != _packed_bits(rel)
+    fil_fat, rel_fat = oin.vr_filtration(X, packed=False, **kw), oin.vr_filtration(X[:5], packed=False, **kw)
+
+    expected = _dgms(oin.compute_relative_diagrams(fil_fat, rel_fat), 2)
+    assert _dgms(oin.compute_relative_diagrams(fil, rel), 2) == expected
+
+    # the same subcomplex, built from permuted points and relabelled back
+    perm = np.array([3, 0, 4, 1, 2])
+    rel_perm = oin.vr_filtration(X[perm], **kw)
+    assert _dgms(oin.compute_relative_diagrams(fil, rel_perm, vertex_map=perm), 2) == expected
+
+    # rel has edges that fil lacks (rel uses a larger threshold)
+    with pytest.raises(RuntimeError, match="not a subcomplex"):
+        oin.compute_relative_diagrams(fil, oin.vr_filtration(X[:5], max_dim=2, max_diameter=2.0))
+
+    # a map that merges vertices sharing no cell of rel (rel has no edges here)
+    rel_vertices = oin.vr_filtration(X[:3], max_dim=1, max_diameter=1e-9)
+    with pytest.raises(ValueError, match="not injective"):
+        oin.compute_relative_diagrams(fil, rel_vertices, vertex_map=[0, 1, 1])
+
+
+def test_min_filtration_and_induced_matching_reject_different_complexes():
+    # same size, different complexes: edge [0, 1] vs edge [0, 2]
+    f1 = oin.list_to_filtration([(0, [0], 0.0), (1, [1], 0.0), (2, [2], 0.0), (3, [0, 1], 1.0)])
+    f2 = oin.list_to_filtration([(0, [0], 0.0), (1, [1], 0.0), (2, [2], 0.0), (3, [0, 2], 1.0)])
+    with pytest.raises(RuntimeError, match="same complex"):
+        oin.min_filtration(f1, f2)
+    with pytest.raises(RuntimeError, match="same complex"):
+        oin.min_filtration(f1, f2, with_indices=True)
+    with pytest.raises(RuntimeError, match="same complex"):
+        oin.get_induced_matching(f1, f2)
+
+    # grid filtrations on different grids of the same size: equal vertex ids are not the
+    # same vertex, so this is an error rather than a silent mismatch
+    rng = np.random.default_rng(9)
+    g1 = oin.freudenthal_filtration(rng.random((4, 6)), max_dim=2)
+    g2 = oin.freudenthal_filtration(rng.random((6, 4)), max_dim=2)
+    assert g1.size() == g2.size()
+    with pytest.raises(RuntimeError, match="different grids"):
+        oin.min_filtration(g1, g2)
+    with pytest.raises(RuntimeError, match="different grids"):
+        oin.get_induced_matching(g1, g2)
+
+    # the same complex with larger values is fine
+    f3 = oin.list_to_filtration([(0, [0], 0.0), (1, [1], 0.0), (2, [2], 0.0), (3, [0, 1], 2.0)])
+    assert oin.min_filtration(f1, f3).size() == 4
+    assert len(oin.get_induced_matching(f3, f1)) >= 1

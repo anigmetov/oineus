@@ -565,15 +565,27 @@ decltype(auto) get_vr_filtration_from_pwdists(nb::ndarray<Real, nb::c_contig, nb
     return get_vr_filtration_and_critical_edges_from_pwdists<Int, Real>(pw_dists, max_dim, max_diameter, n_threads).first;
 }
 
+// vertex_map relabels rel's vertices: rel's vertex v is fil's vertex vertex_map[v]; empty means
+// the identity
 template<class Cell, class Real>
 PyOineusDiagrams<Real>
-compute_relative_diagrams(const oineus::Filtration<Cell, Real>& fil, const oineus::Filtration<Cell, Real>& relative, bool include_inf_points)
+compute_relative_diagrams(const oineus::Filtration<Cell, Real>& fil, const oineus::Filtration<Cell, Real>& relative,
+        bool include_inf_points, const std::vector<typename Cell::Int>& vertex_map)
 {
     using Int = typename Cell::Int;
 
+    // the relative cells, as uids of fil's encoding: rel may encode the same cells
+    // differently (e.g. bit-packed on fewer points), so match them by vertex set
+    const std::vector<Int> rel_in_fil = oineus::map_sorted_ids(relative, fil, vertex_map);
     typename Cell::UidSet relative_;
-    for(const auto& sigma : relative.cells()) {
-        relative_.insert(sigma.get_uid());
+    for(size_t i = 0; i < rel_in_fil.size(); ++i) {
+        if (rel_in_fil[i] < 0)
+            throw std::runtime_error("compute_relative_diagrams: rel is not a subcomplex of fil: "
+                    + oineus::describe_cell(relative, i) + " of rel is not in fil");
+        // distinct cells of rel can only land on one cell of fil if vertex_map merges vertices
+        if (not relative_.insert(fil.cells()[static_cast<size_t>(rel_in_fil[i])].get_uid()).second)
+            throw std::invalid_argument("compute_relative_diagrams: two cells of rel map to the same cell of fil; "
+                                        "vertex_map is not injective");
     }
 
     auto rel_matrix = fil.boundary_matrix_rel(relative_);

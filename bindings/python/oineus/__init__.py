@@ -1620,11 +1620,30 @@ def get_permutation_dtv(diagram_to_values, fil):
     return module_of_oineus_obj(fil).get_permutation_dtv(diagram_to_values, fil)
 
 
-def compute_relative_diagrams(fil, rel, include_inf_points=True):
+def _vertex_map_list(vertex_map):
+    # None -> [] (the identity in C++); otherwise a 1-D integer array-like -> list of ints
+    if vertex_map is None:
+        return []
+    arr = np.asarray(vertex_map)
+    if arr.ndim != 1 or not (arr.size == 0 or np.issubdtype(arr.dtype, np.integer)):
+        raise TypeError("vertex_map must be a 1-D sequence of integer vertex ids")
+    return arr.astype(np.int64).tolist()
+
+
+def compute_relative_diagrams(fil, rel, include_inf_points=True, vertex_map=None):
     """Relative persistence diagrams of the pair (fil, rel). fil and rel must share
-    the same cell type and Real dtype."""
+    the same cell type and Real dtype.
+
+    Cells of rel are found in fil by their vertex sets, so rel may pack its cells
+    differently from fil within the same cell type (e.g. bit-packed on fewer
+    points, with narrower fields; 64- and 128-bit packed filtrations are
+    different cell types). Grid filtrations must be on the same grid.
+    vertex_map relabels rel's vertices for simplicial filtrations (including
+    Freudenthal filtrations on different grids): rel's vertex v is fil's
+    vertex vertex_map[v]. None means the identity."""
     return module_of_oineus_obj(fil).compute_relative_diagrams(
-        fil, rel, include_inf_points=include_inf_points)
+        fil, rel, include_inf_points=include_inf_points,
+        vertex_map=_vertex_map_list(vertex_map))
 
 
 def get_induced_matching(included_filtration, containing_filtration, dim=-1, n_threads=1):
@@ -2331,7 +2350,27 @@ def list_to_filtration(data: typing.List[typing.Tuple[int, typing.List[int], flo
     return Filtration(simplices)
 
 
-def compute_kernel_image_cokernel_reduction(K, L, params=None, reduction_params=None):
+def compute_kernel_image_cokernel_reduction(K, L, params=None, reduction_params=None,
+                                            vertex_map=None):
+    """Kernel, image and cokernel persistence of the inclusion L -> K.
+
+    L must be a subcomplex of K whose values are K's values restricted to L
+    (checked only if params.check_shared_values is set). Cells of L are found in
+    K by their vertex sets, so L may pack its cells differently from K within
+    the same cell type (e.g. bit-packed on fewer points, with narrower fields;
+    64- and 128-bit packed filtrations are different cell types). vertex_map
+    relabels L's vertices for simplicial filtrations: L's vertex v is K's vertex
+    vertex_map[v]; None means the identity, i.e. L's points must be the first
+    points of K's. Grid filtrations must be on the same grid, except that a
+    vertex_map can relabel a Freudenthal L on a different grid (e.g. a crop of
+    K's grid); cubes do not support vertex_map.
+
+    The algorithm needs L's order to be K's order restricted to L, ties
+    included. If L orders tied cells differently (e.g. a vertex_map that
+    permutes vertices), the reduction re-sorts its own copy of L into K's
+    order; your L is not modified, but result.fil_L, the indices of the domain
+    diagrams and sorted_L_to_sorted_K() then refer to that re-sorted copy.
+    """
     # simplicial filtrations can be supplied as lists,
     # convert to Oineus filtrations if necessary
     if isinstance(K, list):
@@ -2367,7 +2406,7 @@ def compute_kernel_image_cokernel_reduction(K, L, params=None, reduction_params=
         params.params_im = reduction_params
         params.params_cok = reduction_params
 
-    return KICR_Class(K, L, params)
+    return KICR_Class(K, L, params, _vertex_map_list(vertex_map))
 
 
 def compute_ker_cok_reduction_cyl(fil_2, fil_3):

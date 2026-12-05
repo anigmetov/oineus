@@ -62,6 +62,12 @@ namespace oineus {
     //   direct-address array instead of a hash map (faster, smaller).
     template<class Cell>
     struct UsesDenseUidIndex : std::false_type {};
+    // VertexIdsIndependentOfGeometry: the cell's vertex ids do not depend on the
+    //   filtration's geometry (point indices for fat and bit-packed simplices), so a cell
+    //   of one filtration can be re-encoded into another filtration's geometry by its
+    //   vertex ids. False for grid cells, whose vertex ids are linearized grid positions.
+    template<class Cell>
+    struct VertexIdsIndependentOfGeometry : std::false_type {};
 
     constexpr size_t plus_inf = std::numeric_limits<size_t>::max();
 

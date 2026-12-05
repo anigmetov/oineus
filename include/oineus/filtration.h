@@ -6,6 +6,10 @@
 #include <iterator>
 #include <ostream>
 #include <atomic>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
 
 #include <algorithm>
 
@@ -952,6 +956,28 @@ namespace oineus {
             set_values_from_buffer(new_values.data(), new_values.size(), n_threads);
         }
 
+        // Put the cells into a new order: new_to_old[s] is the current sorted_id of the cell
+        // that gets sorted_id s. Ids and values are kept; sorted_ids and the uid / id indices
+        // follow the cells. The caller guarantees that the new order is a valid filtration
+        // order with the same number of cells in each dimension (KICR uses this to put its
+        // copy of L into K's order restricted to L).
+        void permute_cells(const std::vector<size_t>& new_to_old)
+        {
+            if (new_to_old.size() != size())
+                throw std::runtime_error("permute_cells: permutation size != number of cells");
+            CellVector new_cells;
+            new_cells.reserve(size());
+            for(size_t s = 0; s < new_to_old.size(); ++s) {
+                new_cells.push_back(cells_[new_to_old[s]]);
+                Cell& cell = new_cells.back();
+                cell.sorted_id_ = static_cast<Int>(s);
+                id_to_sorted_id_[cell.get_id()] = static_cast<Int>(s);
+                sorted_id_to_id_[s] = cell.get_id();
+            }
+            cells_ = std::move(new_cells);
+            rebuild_uid_index_();
+        }
+
         // return true, if it's a subfiltration (subset) of a true filtration
         // if so, the
         bool is_subfiltration() const { return is_subfiltration_; }
@@ -1229,6 +1255,181 @@ namespace oineus {
         return out.str();
     }
 
+    // ---- matching the cells of two filtrations ----
+
+    // True for cell types whose cells can be matched across filtrations by vertex ids: they
+    // decode to their vertex ids (vertices(geometry)) and encode a vertex set into a given
+    // geometry (try_encode). The simplicial encodings (fat, bit-packed, Freudenthal) can;
+    // cubes and product cells cannot.
+    template<class C, class = void>
+    struct SupportsVertexTranslation : std::false_type {};
+
+    template<class C>
+    struct SupportsVertexTranslation<C, std::void_t<
+            decltype(std::declval<const C&>().vertices(std::declval<const typename C::Geometry&>())),
+            decltype(C::try_encode(std::declval<const std::vector<typename C::Int>&>(),
+                                   std::declval<const typename C::Geometry&>()))>>
+            : std::true_type {};
+
+    // "cell [v0, v1, ...] (sorted_id i, dim d)" for error messages; the vertex list only for
+    // cell types that can decode it
+    template<class UnderCell, class Real>
+    std::string describe_cell(const Filtration<UnderCell, Real>& fil, size_t sorted_id)
+    {
+        const auto& cell = fil.cells()[sorted_id];
+        std::stringstream ss;
+        ss << "cell";
+        if constexpr (SupportsVertexTranslation<UnderCell>::value) {
+            ss << " [";
+            const auto vs = cell.get_cell().vertices(fil.geometry());
+            for(size_t j = 0; j < vs.size(); ++j)
+                ss << (j ? ", " : "") << vs[j];
+            ss << "]";
+        }
+        ss << " (sorted_id " << sorted_id << ", dim " << cell.dim() << ")";
+        return ss.str();
+    }
+
+    // For each cell of `src`, its sorted_id in `dst`: result[i] is the sorted_id in dst of
+    // the cell with sorted_id i in src, or -1 if dst has no such cell. Callers decide what a
+    // -1 means ("not a subcomplex" for KICR and relative diagrams, "not the same complex"
+    // for min_filtration and the induced matching).
+    //
+    // Raw uids are compared directly when both filtrations share a geometry and vertex_map
+    // is empty. Otherwise each src cell is decoded with src's geometry, its vertex ids are
+    // relabelled through vertex_map (src vertex v is dst vertex vertex_map[v]; empty means
+    // the identity), and the vertex set is encoded with dst's geometry. This is what makes
+    // bit-packed filtrations on different numbers of points comparable: their raw uids pack
+    // vertex ids into fields of different widths, so a direct comparison aliases cells.
+    //
+    // Throws std::invalid_argument for a vertex_map on cells that cannot be decoded (cubes,
+    // product cells), for a vertex id with no entry in vertex_map or mapped to a negative id,
+    // and for a vertex_map that sends two vertices of one cell to the same vertex. Throws
+    // std::runtime_error for grid filtrations on different grids without a vertex_map: their
+    // vertex ids are positions in different grids, so equal ids are not the same vertex.
+    template<class UnderCell, class Real>
+    std::vector<typename UnderCell::Int> map_sorted_ids(const Filtration<UnderCell, Real>& src,
+            const Filtration<UnderCell, Real>& dst,
+            const std::vector<typename UnderCell::Int>& vertex_map = {},
+            int n_threads = 1)
+    {
+        using Int = typename UnderCell::Int;
+        constexpr bool decodable = SupportsVertexTranslation<UnderCell>::value;
+        const bool raw = vertex_map.empty() and src.geometry() == dst.geometry();
+
+        if (not raw) {
+            if (not decodable and not vertex_map.empty())
+                throw std::invalid_argument("vertex_map is supported only for simplicial filtrations");
+            if (vertex_map.empty() and not VertexIdsIndependentOfGeometry<UnderCell>::value)
+                throw std::runtime_error("cannot match the cells of two filtrations built on different grids: "
+                                         "their vertex ids are positions in different grids");
+        }
+
+        std::vector<Int> result(src.size(), Int(-1));
+
+        // Workers must not throw; they record the first error, reported after the join
+        enum : int { no_error, vertex_without_entry, mapped_to_negative, merged_vertices };
+        std::atomic<int> error {no_error};
+        std::atomic<Int> error_vertex {0};
+        auto record = [&error, &error_vertex](int kind, Int v) {
+            int expected = no_error;
+            if (error.compare_exchange_strong(expected, kind))
+                error_vertex.store(v);
+        };
+
+        auto map_cell = [&](size_t i) {
+            const auto& cell = src.cells()[i].get_cell();
+            if (raw) {
+                result[i] = dst.sorted_id_by_uid_or_neg_(cell.get_uid());
+                return;
+            }
+            if constexpr (decodable) {
+                std::vector<Int> vs = cell.vertices(src.geometry());
+                if (not vertex_map.empty()) {
+                    for(Int& v : vs) {
+                        if (v < 0 or static_cast<size_t>(v) >= vertex_map.size()) {
+                            record(vertex_without_entry, v);
+                            return;
+                        }
+                        Int image = vertex_map[static_cast<size_t>(v)];
+                        if (image < 0) {
+                            record(mapped_to_negative, v);
+                            return;
+                        }
+                        v = image;
+                    }
+                    std::sort(vs.begin(), vs.end());
+                    auto dup = std::adjacent_find(vs.begin(), vs.end());
+                    if (dup != vs.end()) {
+                        record(merged_vertices, *dup);
+                        return;
+                    }
+                }
+                auto uid = UnderCell::try_encode(vs, dst.geometry());
+                result[i] = uid ? dst.sorted_id_by_uid_or_neg_(*uid) : Int(-1);
+            }
+        };
+
+        const size_t n = src.size();
+        if (n_threads <= 1) {
+            for(size_t i = 0; i < n and error.load(std::memory_order_relaxed) == no_error; ++i) {
+                if (i % 4096 == 0 and oineus::interrupted())
+                    throw oineus::interrupted_exception{};
+                map_cell(i);
+            }
+        } else {
+            tf::Executor executor(n_threads);
+            tf::Taskflow taskflow;
+            taskflow.for_each_index(static_cast<size_t>(0), n, static_cast<size_t>(1), [&](size_t i) {
+                if (oineus::interrupted() or error.load(std::memory_order_relaxed) != no_error)
+                    return;
+                map_cell(i);
+            });
+            executor.run(taskflow).get();
+            if (oineus::interrupted())
+                throw oineus::interrupted_exception{};
+        }
+
+        const std::string v = std::to_string(error_vertex.load());
+        switch (error.load()) {
+            case vertex_without_entry:
+                throw std::invalid_argument("vertex_map has no entry for vertex " + v + " (it has "
+                        + std::to_string(vertex_map.size()) + " entries)");
+            case mapped_to_negative:
+                throw std::invalid_argument("vertex_map sends vertex " + v + " to a negative id");
+            case merged_vertices:
+                throw std::invalid_argument("vertex_map is not injective: it sends two vertices of one cell to vertex " + v);
+            default:
+                return result;
+        }
+    }
+
+    // Validate a vertex_map for map_sorted_ids up front: it must be injective and send every
+    // vertex to a vertex of dst. map_sorted_ids itself checks only the entries it reads and
+    // injectivity within each cell.
+    template<class UnderCell, class Real>
+    void check_vertex_map(const std::vector<typename UnderCell::Int>& vertex_map, const Filtration<UnderCell, Real>& dst)
+    {
+        using Int = typename UnderCell::Int;
+        if constexpr (not SupportsVertexTranslation<UnderCell>::value) {
+            if (not vertex_map.empty())
+                throw std::invalid_argument("vertex_map is supported only for simplicial filtrations");
+        } else {
+            std::vector<Int> sorted_images = vertex_map;
+            std::sort(sorted_images.begin(), sorted_images.end());
+            auto dup = std::adjacent_find(sorted_images.begin(), sorted_images.end());
+            if (dup != sorted_images.end())
+                throw std::invalid_argument("vertex_map is not injective: two vertices are sent to vertex "
+                        + std::to_string(*dup));
+            for(size_t v = 0; v < vertex_map.size(); ++v) {
+                auto uid = UnderCell::try_encode(std::vector<Int>{vertex_map[v]}, dst.geometry());
+                if (not uid or dst.sorted_id_by_uid_or_neg_(*uid) < 0)
+                    throw std::invalid_argument("vertex_map sends vertex " + std::to_string(v) + " to "
+                            + std::to_string(vertex_map[v]) + ", which is not a vertex of the target filtration");
+            }
+        }
+    }
+
     template<class C, class R>
     Filtration<C, R> min_filtration(const Filtration<C, R>& fil_1, const Filtration<C, R>& fil_2)
     {
@@ -1239,9 +1440,14 @@ namespace oineus {
             throw std::runtime_error("Refuse to construct min filtration from two filtrations of different sizes");
 
         auto cells = fil_1.cells_copy();
+        const auto index_in_2 = map_sorted_ids(fil_1, fil_2);
 
-        for(CellWithValue<C, R>& cell : cells) {
-            auto cell_index_2 = fil_2.get_sorted_id_by_uid(cell.get_uid());
+        for(size_t i = 0; i < cells.size(); ++i) {
+            CellWithValue<C, R>& cell = cells[i];
+            if (index_in_2[i] < 0)
+                throw std::runtime_error("min_filtration: fil_1 and fil_2 must be filtrations of the same complex, but "
+                        + describe_cell(fil_1, i) + " of fil_1 is not in fil_2");
+            auto cell_index_2 = index_in_2[i];
             R value_2 = fil_2.get_cell_value(cell_index_2);
             if (fil_1.cmp(value_2, cell.get_value())) {
                 cell.set_value(value_2);
@@ -1271,13 +1477,17 @@ namespace oineus {
         bool negate = fil_1.negate();
 
         const auto& cells = fil_1.cells();
+        const auto index_in_2 = map_sorted_ids(fil_1, fil_2);
 
         std::vector<std::tuple<Real, dim_type, size_t, size_t>> to_sort;
 
         to_sort.reserve(fil_1.size());
 
         for(size_t idx_1 = 0; idx_1 < fil_1.size(); ++idx_1) {
-            size_t idx_2 = fil_2.get_sorted_id_by_uid(cells[idx_1].get_uid());
+            if (index_in_2[idx_1] < 0)
+                throw std::runtime_error("min_filtration: fil_1 and fil_2 must be filtrations of the same complex, but "
+                        + describe_cell(fil_1, idx_1) + " of fil_1 is not in fil_2");
+            size_t idx_2 = static_cast<size_t>(index_in_2[idx_1]);
 
             Real value_1 = fil_1.get_cell_value(idx_1);
             Real value_2 = fil_2.get_cell_value(idx_2);
@@ -1310,10 +1520,12 @@ namespace oineus {
         std::vector<size_t> perm_1, perm_2;
         perm_1.reserve(new_fil.size());
         perm_2.reserve(new_fil.size());
+        // new_fil's cells are copies of fil_1's, so their uids are in fil_1's encoding; fil_2's
+        // index goes through the cross-filtration map
         for(const auto& cell : new_fil.cells()) {
-            const auto uid = cell.get_uid();
-            perm_1.push_back(fil_1.get_sorted_id_by_uid(uid));
-            perm_2.push_back(fil_2.get_sorted_id_by_uid(uid));
+            const size_t idx_1 = fil_1.get_sorted_id_by_uid(cell.get_uid());
+            perm_1.push_back(idx_1);
+            perm_2.push_back(static_cast<size_t>(index_in_2[idx_1]));
         }
 
         return { new_fil, perm_1, perm_2 };

@@ -279,7 +279,7 @@ void init_oineus_common(nb::module_& m)
     using KicrStateTuple = std::tuple<bool, bool, bool, bool, bool, bool, bool,
                                      int, ReductionParams, ReductionParams,
                                      ReductionParams, ReductionParams,
-                                     ReductionParams>;
+                                     ReductionParams, bool, bool>;
 
     nb::class_<KICRParams>(m, "KICRParams")
             .def(nb::init<>())
@@ -288,7 +288,8 @@ void init_oineus_common(nb::module_& m)
                             bool include_zero_persistence, bool verbose, bool sanity_check,
                             int n_threads, const ReductionParams& params_f,
                             const ReductionParams& params_g, const ReductionParams& params_ker,
-                            const ReductionParams& params_im, const ReductionParams& params_cok) {
+                            const ReductionParams& params_im, const ReductionParams& params_cok,
+                            bool check_shared_values, bool check_vertex_map) {
                         new (p) KICRParams();
                         p->codomain = codomain;
                         p->kernel = kernel;
@@ -297,6 +298,8 @@ void init_oineus_common(nb::module_& m)
                         p->include_zero_persistence = include_zero_persistence;
                         p->verbose = verbose;
                         p->sanity_check = sanity_check;
+                        p->check_shared_values = check_shared_values;
+                        p->check_vertex_map = check_vertex_map;
                         p->n_threads = n_threads;
                         p->params_f = params_f;
                         p->params_g = params_g;
@@ -316,7 +319,9 @@ void init_oineus_common(nb::module_& m)
                     nb::arg("params_g")=ReductionParams(),
                     nb::arg("params_ker")=ReductionParams(),
                     nb::arg("params_im")=ReductionParams(),
-                    nb::arg("params_cok")=ReductionParams())
+                    nb::arg("params_cok")=ReductionParams(),
+                    nb::arg("check_shared_values")=false,
+                    nb::arg("check_vertex_map")=false)
             .def_rw("codomain", &KICRParams::codomain)
             .def_rw("kernel", &KICRParams::kernel)
             .def_rw("image", &KICRParams::image)
@@ -324,6 +329,10 @@ void init_oineus_common(nb::module_& m)
             .def_rw("include_zero_persistence", &KICRParams::include_zero_persistence)
             .def_rw("verbose", &KICRParams::verbose)
             .def_rw("sanity_check", &KICRParams::sanity_check)
+            .def_rw("check_shared_values", &KICRParams::check_shared_values,
+                    "check that K and L assign equal values to every shared cell (KICR assumes L's values are K's restricted to L)")
+            .def_rw("check_vertex_map", &KICRParams::check_vertex_map,
+                    "validate vertex_map up front: injective, and every entry is a vertex of K")
             .def_rw("n_threads", &KICRParams::n_threads)
             .def_rw("params_f", &KICRParams::params_f)
             .def_rw("params_g", &KICRParams::params_g)
@@ -335,7 +344,8 @@ void init_oineus_common(nb::module_& m)
             .def(nb::self != nb::self)
             .def("__getstate__", [](const KICRParams& p) {
                       return std::make_tuple(p.codomain, p.kernel, p.image, p.cokernel, p.include_zero_persistence, p.verbose, p.sanity_check,
-                              p.n_threads, p.params_f, p.params_g, p.params_ker, p.params_im, p.params_cok);
+                              p.n_threads, p.params_f, p.params_g, p.params_ker, p.params_im, p.params_cok,
+                              p.check_shared_values, p.check_vertex_map);
                     })
             .def("__setstate__",
                     [](KICRParams& p, const KicrStateTuple& t) {
@@ -353,6 +363,8 @@ void init_oineus_common(nb::module_& m)
                           p.params_ker = std::get<10>(t);
                           p.params_im = std::get<11>(t);
                           p.params_cok = std::get<12>(t);
+                          p.check_shared_values = std::get<13>(t);
+                          p.check_vertex_map = std::get<14>(t);
                     })
     ;
 

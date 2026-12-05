@@ -354,13 +354,13 @@ class MixupBarcodes:
 def mixup_barcodes_of_filtrations(K, L, max_dim=None, n_threads=1):
     """Mixup barcodes of the inclusion of filtrations L -> K.
 
-    K, L: oineus filtrations with L a subcomplex of K (every cell of L is
-    present in K, identified by uid) carrying the same filtration values on
-    shared cells, and with consistent orders on ties (both are automatic for
-    the point-cloud facade mixup_barcodes). Cell encodings of K and L must
-    match (both fat, or both packed with the same uid layout -- note that
-    packed VR filtrations built from different numbers of points have
-    incompatible uids, so the facade uses the fat encoding).
+    K, L: oineus filtrations of the same cell type, with L a subcomplex of K
+    (every cell of L is present in K, matched by vertex set) carrying the
+    same filtration values on shared cells (automatic for the point-cloud
+    facade mixup_barcodes). Bit-packed K and L may use different field
+    widths, e.g. VR filtrations built on different numbers of points, as
+    long as both use the same word (64- and 128-bit packed filtrations are
+    different cell types).
 
     max_dim: largest homological degree to report; default K.max_dim - 1
     (bars in degree K.max_dim cannot die for lack of higher cells).
@@ -452,8 +452,8 @@ def mixup_barcodes(A, B, max_dim=1, max_diameter=None, n_threads=1):
         # so every finite bar of L, and therefore every image death, is below
         max_diameter = float(max_distance(A)) if len(A) >= 2 else 0.0
 
-    # fat cells: packed uids depend on the number of points, so packed L and K
-    # built from different point counts would not share uids
+    # fat cells: L and K must have the same cell type, and packed VR picks a 64- or
+    # 128-bit word from the point count, so packed L and K could differ in type
     L = vr_filtration(A, max_dim=max_dim + 1, max_diameter=max_diameter,
                       packed=False, n_threads=n_threads)
     if len(B) == 0:

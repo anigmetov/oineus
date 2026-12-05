@@ -364,17 +364,20 @@ void register_slim_filtration(nb::module_& m)
                 nb::arg("simplex_dim"));
     }
 
-    // min_filtration over two slim/packed filtrations of this cell type. The C++ helper works
-    // entirely in the internal (anchor,type)/packed/dense uid space (cell.get_uid() ->
-    // fil_2.get_sorted_id_by_uid), so no combinatorial translation and no __int128 crosses the
-    // Python boundary -- it takes/returns Filtration objects and size_t perms only. Folding it
-    // here registers the overload for every slim cell type (cube / Freudenthal / bit-packed).
+    // min_filtration over two slim/packed filtrations of this cell type. The C++ helper matches
+    // the cells of fil_1 in fil_2 in C++ (map_sorted_ids: raw internal uids when the geometries
+    // agree, re-encoded vertex sets otherwise), so no combinatorial translation and no __int128
+    // crosses the Python boundary -- it takes/returns Filtration objects and size_t perms only.
+    // Folding it here registers the overload for every slim cell type (cube / Freudenthal /
+    // bit-packed).
     m.def("_min_filtration", &oin::min_filtration<Policy, oin_real>,
           nb::arg("fil_1"), nb::arg("fil_2"),
-          "return a filtration where each cell has minimal value from fil_1, fil_2");
+          "return a filtration where each cell has minimal value from fil_1, fil_2",
+          nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>());
     m.def("_min_filtration_with_indices", &oin::min_filtration_with_indices<Policy, oin_real>,
           nb::arg("fil_1"), nb::arg("fil_2"),
-          "return a tuple (filtration, inds_1, inds_2) where each cell has minimal value from fil_1, fil_2 and inds_1, inds_2 are its indices in fil_1, fil_2");
+          "return a tuple (filtration, inds_1, inds_2) where each cell has minimal value from fil_1, fil_2 and inds_1, inds_2 are its indices in fil_1, fil_2",
+          nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>());
 }
 
 template<class Real>
@@ -909,12 +912,16 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
           "return a filtration with each simplex in fil multiplied by simplex sigma. "
           "Each product cell receives value fil_max(cell.value, sigma_value).");
 
-    m.def("_min_filtration", &oin::min_filtration<Simplex, oin_real>, nb::arg("fil_1"), nb::arg("fil_2"), "return a filtration where each simplex has minimal value from fil_1, fil_2");
-    m.def("_min_filtration", &oin::min_filtration<ProdSimplex, oin_real>, nb::arg("fil_1"), nb::arg("fil_2"), "return a filtration where each cell has minimal value from fil_1, fil_2");
+    m.def("_min_filtration", &oin::min_filtration<Simplex, oin_real>, nb::arg("fil_1"), nb::arg("fil_2"), "return a filtration where each simplex has minimal value from fil_1, fil_2",
+          nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>());
+    m.def("_min_filtration", &oin::min_filtration<ProdSimplex, oin_real>, nb::arg("fil_1"), nb::arg("fil_2"), "return a filtration where each cell has minimal value from fil_1, fil_2",
+          nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>());
 
     // helper for differentiable filtration
-    m.def("_min_filtration_with_indices", &oin::min_filtration_with_indices<Simplex, oin_real>, nb::arg("fil_1"), nb::arg("fil_2"), "return a tuple (filtration, inds_1, inds_2) where each simplex has minimal value from fil_1, fil_2 and inds_1, inds_2 are its indices in fil_1, fil_2");
-    m.def("_min_filtration_with_indices", &oin::min_filtration_with_indices<ProdSimplex, oin_real>, nb::arg("fil_1"), nb::arg("fil_2"), "return a tuple (filtration, inds_1, inds_2) where each simplex has minimal value from fil_1, fil_2 and inds_1, inds_2 are its indices in fil_1, fil_2");
+    m.def("_min_filtration_with_indices", &oin::min_filtration_with_indices<Simplex, oin_real>, nb::arg("fil_1"), nb::arg("fil_2"), "return a tuple (filtration, inds_1, inds_2) where each simplex has minimal value from fil_1, fil_2 and inds_1, inds_2 are its indices in fil_1, fil_2",
+          nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>());
+    m.def("_min_filtration_with_indices", &oin::min_filtration_with_indices<ProdSimplex, oin_real>, nb::arg("fil_1"), nb::arg("fil_2"), "return a tuple (filtration, inds_1, inds_2) where each simplex has minimal value from fil_1, fil_2 and inds_1, inds_2 are its indices in fil_1, fil_2",
+          nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>());
     // The slim/packed overloads of _min_filtration[_with_indices] are registered inside
     // register_slim_filtration<Policy> (folded over every slim cell type).
 

@@ -87,6 +87,7 @@ else()
             bot-match
             cech
             cech-meb
+            cross-filtration-mapping
             cube
             cube-dgm
             dcmp-manips

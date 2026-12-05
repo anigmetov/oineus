@@ -2,6 +2,7 @@
 
 #include <array>
 #include <map>
+#include <optional>
 #include <ostream>
 #include <sstream>
 #include <string>
@@ -120,6 +121,22 @@ namespace oineus {
         // the hot path) to encode a simplex into the compact form.
         Int uid_of_vertices(const std::vector<Int>& vertex_ids) const
         {
+            std::optional<Int> uid = try_uid_of_vertices(vertex_ids);
+            if (not uid)
+                throw std::runtime_error("uid_of_vertices: vertex set is not a Freudenthal simplex of this grid");
+            return *uid;
+        }
+
+        // As uid_of_vertices, but nullopt instead of a throw when the vertex ids are not a
+        // Freudenthal simplex of this grid (including ids outside the grid). Used to match
+        // cells across filtrations, where a miss is an ordinary outcome.
+        std::optional<Int> try_uid_of_vertices(const std::vector<Int>& vertex_ids) const
+        {
+            if (vertex_ids.empty())
+                return std::nullopt;
+            for (Int v : vertex_ids)
+                if (v < 0 or v >= domain.size())
+                    return std::nullopt;
             Int anchor_id = *std::min_element(vertex_ids.begin(), vertex_ids.end());
             Point ap = domain.id_to_point(anchor_id);
             std::vector<Point> disps;
@@ -132,7 +149,7 @@ namespace oineus {
             }
             auto it = set2type.find(fr_private::normalize<Int, D>(disps));
             if (it == set2type.end())
-                throw std::runtime_error("uid_of_vertices: vertex set is not a Freudenthal simplex of this grid");
+                return std::nullopt;
             return make_uid(anchor_id, it->second);
         }
 
@@ -338,6 +355,13 @@ namespace oineus {
         // the geometry's per-type displacement patterns. The fat Simplex on these
         // vertices is the honest cell this slim (anchor,type) form stands in for.
         std::vector<Int> vertices(const Geometry& g) const { return g.vertices_of(uid_); }
+
+        // uid of the Freudenthal simplex on these grid vertex ids, or nullopt if they are not
+        // one in this grid
+        static std::optional<Int> try_encode(const std::vector<Int>& sorted_vertices, const Geometry& g)
+        {
+            return g.try_uid_of_vertices(sorted_vertices);
+        }
 
         bool operator==(const FreudenthalAnchorType& other) const { return uid_ == other.uid_; }
         bool operator!=(const FreudenthalAnchorType& other) const { return !(*this == other); }

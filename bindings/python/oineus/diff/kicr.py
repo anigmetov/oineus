@@ -131,7 +131,7 @@ class KICRDiagrams:
 
     def __init__(self, K: DiffFiltration, L, *, kernel=True, image=True,
                  cokernel=True, include_zero_persistence=False,
-                 include_inf_points=False, n_threads=1):
+                 include_inf_points=False, n_threads=1, vertex_map=None):
         if not isinstance(K, DiffFiltration):
             raise TypeError(
                 "K must be a DiffFiltration (wrapping a differentiable "
@@ -157,6 +157,7 @@ class KICRDiagrams:
             kernel=kernel, image=image, cokernel=cokernel,
             include_zero_persistence=include_zero_persistence,
             n_threads=n_threads,
+            vertex_map=vertex_map,
         )
 
         self._fil = K
@@ -201,7 +202,8 @@ class KICRDiagrams:
 
 def kicr_diagrams(K: DiffFiltration, L, *, kernel=True, image=True,
                   cokernel=True, include_zero_persistence=False,
-                  include_inf_points=False, n_threads=1) -> KICRDiagrams:
+                  include_inf_points=False, n_threads=1,
+                  vertex_map=None) -> KICRDiagrams:
     """Differentiable kernel/image/cokernel persistence diagrams of the
     inclusion L -> K.
 
@@ -225,6 +227,9 @@ def kicr_diagrams(K: DiffFiltration, L, *, kernel=True, image=True,
             NotImplementedError.
         n_threads: parallelism of the C++ reductions (propagated to all
             KICR stages).
+        vertex_map: relabels L's vertices for simplicial filtrations: L's
+            vertex v is K's vertex vertex_map[v]. None (the default) means
+            the identity. See compute_kernel_image_cokernel_reduction.
 
     Returns:
         KICRDiagrams with .kernel / .image / .cokernel, each dict-like
@@ -243,4 +248,5 @@ def kicr_diagrams(K: DiffFiltration, L, *, kernel=True, image=True,
         include_zero_persistence=include_zero_persistence,
         include_inf_points=include_inf_points,
         n_threads=n_threads,
+        vertex_map=vertex_map,
     )

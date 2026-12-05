@@ -29,12 +29,21 @@ public:
     InclusionFiltration() = default;
 
     InclusionFiltration(const Fil& fil_domain,
-            const Fil& fil_codomain)
+            const Fil& fil_codomain,
+            int n_threads = 1)
             :
             fil_domain_(fil_domain),
-            fil_codomain_(fil_codomain)
+            fil_codomain_(fil_codomain),
+            n_threads_(n_threads)
     {
         check_sizes();
+        // both filtrations are on the same complex: find each codomain cell in the domain
+        // once (by vertex set, so the two may use different encodings of the same cells)
+        codomain_to_domain_ = map_sorted_ids(fil_codomain_, fil_domain_, {}, n_threads_);
+        for(size_t i = 0; i < codomain_to_domain_.size(); ++i)
+            if (codomain_to_domain_[i] < 0)
+                throw std::runtime_error("induced matching: the two filtrations must be filtrations of the same complex, but "
+                        + describe_cell(fil_codomain_, i) + " of the containing filtration is not in the included one");
     }
 
     void check_sizes()
@@ -88,35 +97,17 @@ public:
         return result;
     }
 
+    // Columns: the codomain's cells of dimension d, in codomain order. Rows: their facets, as
+    // domain sorted_ids. Built from the codomain's own boundary matrix (rows in codomain
+    // sorted_ids) with every row index sent through codomain_to_domain_.
     BoundaryMatrix boundary_matrix_in_dimension(dim_type d) const
     {
-        BoundaryMatrix result(size_in_dimension(d));
-        // fill D with empty vectors
-
-        // boundary of vertex is empty, need to do something in positive dimension only
-        if (d > 0)
-            for(size_t codomain_idx = 0 ; codomain_idx < size_in_dimension(d) ; ++codomain_idx) {
-                auto& sigma = fil_codomain_.cells()[codomain_idx + dim_first(d)];
-                auto& col = result[codomain_idx];
-                col.reserve(d + 1);
-
-                // Packed cells (Cube, slim Freudenthal) expose only the alloc-elided
-                // boundary_into; the slim Simplex<Int,Enc> wrapper has no vector
-                // boundary(geom). Emit facet uids straight from the geometry tables and
-                // map each to its domain sorted_id, matching the vector path below.
-                auto emit = [this, &col](const typename Cell::Uid& fuid) {
-                    col.push_back(fil_domain_.get_sorted_id_by_uid(fuid));
-                };
-                if constexpr (HasPackedBoundary<Cell>::value) {
-                    sigma.get_cell().boundary_into(fil_codomain_.geometry(), emit);
-                } else {
-                    for(const auto& tau_vertices: sigma.boundary(fil_codomain_.geometry()))
-                        emit(tau_vertices);
-                }
-
-                std::sort(col.begin(), col.end());
-            }
-
+        BoundaryMatrix result = fil_codomain_.boundary_matrix_in_dimension(d, n_threads_);
+        for(auto& col : result) {
+            for(auto& row : col)
+                row = codomain_to_domain_[row];
+            std::sort(col.begin(), col.end());
+        }
         return result;
     }
 
@@ -128,6 +119,9 @@ public:
 private:
     Fil fil_domain_;
     Fil fil_codomain_;
+    int n_threads_ {1};
+    // codomain sorted_id -> domain sorted_id of the same cell
+    std::vector<Int> codomain_to_domain_;
 };
 
 template<typename C, typename R>
@@ -277,7 +271,7 @@ auto get_induced_matching(const Filtration<Cell, Real>& fil_domain, const Filtra
         codomain_values[i] = tau.get_value();
     }
 
-    InclusionFiltration<Cell, Real> ifil(fil_domain, fil_codomain);
+    InclusionFiltration<Cell, Real> ifil(fil_domain, fil_codomain, n_threads);
 
     bool dualize = false;
 

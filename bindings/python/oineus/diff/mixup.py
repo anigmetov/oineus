@@ -219,8 +219,8 @@ def mixup_barcodes(A, B, max_dim=1, max_diameter=None, eps=1e-6, n_threads=1):
         max_diameter = float(max_distance(A_np)) if len(A_np) >= 2 else 0.0
 
     # differentiable filtration of the union; fat cells (see oineus.mixup:
-    # packed uids depend on the point count, so packed K and L would not
-    # share uids)
+    # packed VR picks its word size from the point count, so packed K and L
+    # could have different cell types)
     K = diff_vr_filtration(union, max_dim=max_dim + 1, max_diameter=max_diameter,
                            eps=eps, packed=False, n_threads=n_threads)
     L = vr_filtration(A_np, max_dim=max_dim + 1, max_diameter=max_diameter,
