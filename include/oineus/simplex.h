@@ -82,16 +82,44 @@ bool comb_leq(Uid n, Uid k, Uid bound)
 
 // combinatorial simplex numbering, as in Ripser (see Bauer's paper).
 // Encodes dimension info in the 4 most significant bits of the 128-bit result.
+// Returns 0, never a valid uid (the size tag is at least 2), when the ascending vertices
+// cannot be encoded injectively: a negative vertex, more than 14 vertices (the tag holds
+// n_vertices + 1), or a rank sum_i C(v_i, i + 1) >= 2^124 (it would reach the tag).
 template<typename IntIn, typename Alloc = std::allocator<IntIn>>
 unsigned __int128 simplex_uid(const std::vector<IntIn, Alloc>& vertices)
 {
     using Uid = unsigned __int128;
-    Uid dim_info = static_cast<Uid>(vertices.size() + 1) << (8 * sizeof(Uid) - 4);
+    constexpr unsigned tag_shift = 8 * sizeof(Uid) - 4;
+    if (vertices.size() > 14)
+        return 0;
     Uid uid = 0;
-    for(IntIn i = 0; i < static_cast<IntIn>(vertices.size()); i++) {
-        uid += comb<IntIn, Uid>(vertices[i], i + 1);
+    static_assert(sizeof(IntIn) <= sizeof(std::uint64_t));
+    for(size_t i = 0; i < vertices.size(); i++) {
+        if constexpr (std::is_signed_v<IntIn>)
+            if (vertices[i] < 0)
+                return 0;
+        // term = C(n, k), built as C(n, j) = C(n, j - 1) * (n - j + 1) / j. While C(n, j - 1)
+        // fits 64 bits the product cannot overflow 128, and while the product fits 64 bits
+        // the (slow) 128-bit division is skipped. A product that overflows 128 bits is
+        // C(n, j) * j with j <= 14, so C(n, j) > 2^124; that needs n > 28 >= 2k, where
+        // C(n, .) increases up to k, so C(n, k) >= 2^124 as well.
+        const std::uint64_t n = static_cast<std::uint64_t>(vertices[i]);
+        const std::uint64_t k = i + 1;
+        Uid term = n < k ? 0 : 1;
+        for(std::uint64_t j = 1; j <= k and term; ++j) {
+            if (term >> 64 == 0)
+                term *= n - j + 1;
+            else if (__builtin_mul_overflow(term, static_cast<Uid>(n - j + 1), &term))
+                return 0;
+            term = (term >> 64) ? term / j : static_cast<Uid>(static_cast<std::uint64_t>(term) / j);
+        }
+        if (term >> tag_shift)
+            return 0;
+        uid += term;    // both below 2^124: no overflow
+        if (uid >> tag_shift)
+            return 0;
     }
-    return uid | dim_info;
+    return uid | (static_cast<Uid>(vertices.size() + 1) << tag_shift);
 }
 
 // Inverse of simplex_uid: recover the ascending vertex ids encoded in a combinatorial
@@ -241,13 +269,15 @@ struct Fat {
     std::vector<Int> vertices(const NoGeometry&) const { return {vertices_.begin(), vertices_.end()}; }
 
     // uid of the simplex on these vertex ids (ascending, distinct), or nullopt if no fat
-    // simplex has them: a negative id, or more vertices than the 4-bit size tag of
-    // simplex_uid can record
+    // simplex has them: simplex_uid cannot encode them (see there)
     static std::optional<Uid> try_encode(const std::vector<Int>& sorted_vertices, const NoGeometry&)
     {
-        if (sorted_vertices.empty() or sorted_vertices.size() > 14 or sorted_vertices.front() < 0)
+        if (sorted_vertices.empty())
             return std::nullopt;
-        return simplex_uid<Int>(sorted_vertices);
+        Uid uid = simplex_uid<Int>(sorted_vertices);
+        if (uid == 0)
+            return std::nullopt;
+        return uid;
     }
 
     Boundary boundary() const
@@ -472,6 +502,10 @@ template<class Int, class Enc> struct HasDirectCoboundary<Simplex<Int, Enc>> : H
 template<class Int, class Enc> struct UsesDenseUidIndex<Simplex<Int, Enc>> : UsesDenseUidIndex<Enc> {};
 template<class Int, class Enc> struct VertexIdsIndependentOfGeometry<Simplex<Int, Enc>> : VertexIdsIndependentOfGeometry<Enc> {};
 template<class Int> struct VertexIdsIndependentOfGeometry<Fat<Int>> : std::true_type {};
+
+// fat simplices: uid 0 marks a vertex set that simplex_uid cannot encode
+template<class Cell> inline constexpr bool is_fat_simplex_v = false;
+template<class Int> inline constexpr bool is_fat_simplex_v<Simplex<Int, Fat<Int>>> = true;
 }
 
 namespace std {

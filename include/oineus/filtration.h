@@ -216,14 +216,38 @@ namespace oineus {
                 for (size_t s = 0; s < size(); ++s)
                     flat_size = std::max(flat_size, static_cast<size_t>(cells_[s].get_uid()) + 1);
                 flat_uid_to_sorted_id_.assign(flat_size, Int(-1));
-                for (size_t s = 0; s < size(); ++s)
-                    flat_uid_to_sorted_id_[static_cast<size_t>(cells_[s].get_uid())] = static_cast<Int>(s);
+                for (size_t s = 0; s < size(); ++s) {
+                    Int& slot = flat_uid_to_sorted_id_[static_cast<size_t>(cells_[s].get_uid())];
+                    if (slot >= 0)
+                        throw_duplicate_uid_(slot, s);
+                    slot = static_cast<Int>(s);
+                }
             } else {
                 uid_to_sorted_id.clear();
                 uid_to_sorted_id.reserve(size());
-                for (size_t s = 0; s < size(); ++s)
-                    uid_to_sorted_id[cells_[s].get_uid()] = static_cast<Int>(s);
+                for (size_t s = 0; s < size(); ++s) {
+                    if constexpr (is_fat_simplex_v<UnderCell_>)
+                        if (cells_[s].get_uid() == 0) {
+                            std::stringstream ss;
+                            ss << "Filtration: cannot encode the uid of " << cells_[s]
+                               << ": a simplex needs non-negative vertex ids, at most 14 vertices,"
+                               << " and sum_i C(v_i, i + 1) < 2^124 over its sorted vertices v_i";
+                            throw std::runtime_error(ss.str());
+                        }
+                    auto [iter, inserted] = uid_to_sorted_id.try_emplace(cells_[s].get_uid(), static_cast<Int>(s));
+                    if (not inserted)
+                        throw_duplicate_uid_(iter->second, s);
+                }
             }
+        }
+
+        // distinct cells have distinct uids; two equal ones are a duplicated cell
+        [[noreturn]] void throw_duplicate_uid_(size_t first, size_t second) const
+        {
+            std::stringstream ss;
+            ss << "Filtration: two cells have the same uid: " << cells_[first] << " (sorted_id " << first
+               << ") and " << cells_[second] << " (sorted_id " << second << ")";
+            throw std::runtime_error(ss.str());
         }
 
         // sorted_id for a uid, or -1 if absent. The bounds-checked primitive: dense
@@ -1621,7 +1645,7 @@ namespace oineus {
         if (failed.load() == does_not_fit)
             throw std::runtime_error("cannot convert " + describe_cell(src, failed_cell.load())
                     + " of the filtration being converted to the other filtration's encoding: its vertex ids "
-                      "(after vertex_map, if any) do not fit that packing or grid, so it cannot be one of that "
+                      "(after vertex_map, if any) do not fit that encoding (its bit packing, grid, or fat uid), so it cannot be one of that "
                       "filtration's cells");
         detail::throw_vertex_map_error(failed.load(), failed_vertex.load(), vertex_map.size());
 

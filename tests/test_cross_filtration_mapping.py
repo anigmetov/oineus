@@ -478,6 +478,60 @@ def test_mixed_cell_types_are_converted_with_a_warning():
             _kicr(K_p, L_fat)
 
 
+def test_fat_uid_capacity():
+    # vertex sets the fat uid cannot encode are rejected instead of aliasing another cell
+    import itertools
+    a = 2 ** 60
+    # the review's example: L's edge mapped to [3a, 6a] is not in K, but its rank overflowed
+    # into the size tag and matched K's edge [a, 2a]
+    K = oin.Filtration([oin.Simplex(0, [a], 0.0), oin.Simplex(1, [2 * a], 0.0),
+                        oin.Simplex(2, [3 * a], 0.0), oin.Simplex(3, [6 * a], 0.0),
+                        oin.Simplex(4, [a, 2 * a], 1.0)])
+    L = oin.list_to_filtration([(0, [0], 0.0), (1, [1], 0.0), (2, [0, 1], 1.0)])
+    with pytest.raises(RuntimeError, match="not a subcomplex"):
+        _kicr(K, L, vertex_map=[3 * a, 6 * a])
+
+    def closure(top):
+        return [np.array(list(itertools.combinations(top, q + 1)), dtype=np.int64)
+                for q in range(len(top))]
+
+    # a 4-simplex on ids near 1e8 (beyond about 7.6e7), and 15 vertices
+    for top in (range(10**8 - 5, 10**8), range(15)):
+        with pytest.raises(RuntimeError, match="cannot encode"):
+            oin._oineus._filtration_from_arrays(closure(list(top)), None, n_threads=1)
+    assert oin._oineus._filtration_from_arrays(closure(range(7 * 10**7 - 5, 7 * 10**7)), None,
+                                               n_threads=1).size() == 31
+
+    # Cech labels near 2^62: edges fit, triangles do not
+    pts = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    b = 2 ** 62
+    assert oin.cech_filtration(pts, max_dim=1, vertex_ids=np.array([b, b + 1, b + 2])).size() == 6
+    with pytest.raises(RuntimeError, match="cannot encode"):
+        oin.cech_filtration(pts, max_dim=2, vertex_ids=np.array([b, b + 1, b + 2]))
+
+
+def test_packed_cells_beyond_the_fat_uid():
+    # a packed VR filtration holds simplices with more than 14 vertices; their Python uid
+    # (the fat encoding) does not exist, everything else works
+    import pickle
+    pts = np.random.default_rng(0).random((17, 2))
+    K = oin.vr_filtration(pts, max_dim=16, max_diameter=10.0)
+    assert "Packed" in type(K).__name__ and K.size() == 2 ** 17 - 1
+    top = K.cell(K.size() - 1)
+    assert len(top.vertices) == 17
+    with pytest.raises(ValueError, match="no uid"):
+        top.uid
+    with pytest.raises(ValueError, match="no uid"):
+        top.boundary()
+    small = K.cell(K.size_in_dimension(0) + 1)
+    assert K.sorted_id_by_uid(small.uid) == small.sorted_id
+    K2 = pickle.loads(pickle.dumps(K))
+    assert K2.raw_uids() == K.raw_uids()
+    # a fat filtration of the same cells cannot be built
+    with pytest.raises(RuntimeError, match="cannot encode"):
+        oin.Filtration(K.cells())
+
+
 def test_uncombinable_cell_types():
     rng = np.random.default_rng(14)
     a = rng.random((4, 5))

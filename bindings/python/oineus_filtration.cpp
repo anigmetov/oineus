@@ -607,16 +607,19 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
                       fil.kind_);
                 })
             .def("__setstate__", [](Filtration& fil, const FiltrationStateTuple& t) {
-                new (&fil) Filtration();
-                fil.negate_ = std::get<0>(t);
-                fil.cells_ = std::get<1>(t);
-                fil.is_subfiltration_ = std::get<2>(t);
-                fil.uid_to_sorted_id = std::get<3>(t);
-                fil.id_to_sorted_id_ = std::get<4>(t);
-                fil.sorted_id_to_id_ = std::get<5>(t);
-                fil.dim_first_ = std::get<6>(t);
-                fil.dim_last_ = std::get<7>(t);
-                fil.kind_ = std::get<8>(t);
+                // built aside, so that a rejected state leaves nothing half-constructed in fil
+                Filtration local;
+                local.negate_ = std::get<0>(t);
+                local.cells_ = std::get<1>(t);
+                local.is_subfiltration_ = std::get<2>(t);
+                // element 3, the stored uid index, is rebuilt instead: that validates the cells
+                local.id_to_sorted_id_ = std::get<4>(t);
+                local.sorted_id_to_id_ = std::get<5>(t);
+                local.dim_first_ = std::get<6>(t);
+                local.dim_last_ = std::get<7>(t);
+                local.kind_ = std::get<8>(t);
+                local.rebuild_uid_index_();
+                new (&fil) Filtration(std::move(local));
             })
     ;
 
@@ -905,16 +908,19 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
                       fil.kind_);
                 })
             .def("__setstate__", [](ProdFiltration& fil, const ProdFiltrationStateTuple& t) {
-                new (&fil) ProdFiltration();
-                fil.negate_ = std::get<0>(t);
-                fil.cells_ = std::get<1>(t);
-                fil.is_subfiltration_ = std::get<2>(t);
-                fil.uid_to_sorted_id = std::get<3>(t);
-                fil.id_to_sorted_id_ = std::get<4>(t);
-                fil.sorted_id_to_id_ = std::get<5>(t);
-                fil.dim_first_ = std::get<6>(t);
-                fil.dim_last_ = std::get<7>(t);
-                fil.kind_ = std::get<8>(t);
+                // built aside, so that a rejected state leaves nothing half-constructed in fil
+                ProdFiltration local;
+                local.negate_ = std::get<0>(t);
+                local.cells_ = std::get<1>(t);
+                local.is_subfiltration_ = std::get<2>(t);
+                // element 3, the stored uid index, is rebuilt instead: that validates the cells
+                local.id_to_sorted_id_ = std::get<4>(t);
+                local.sorted_id_to_id_ = std::get<5>(t);
+                local.dim_first_ = std::get<6>(t);
+                local.dim_last_ = std::get<7>(t);
+                local.kind_ = std::get<8>(t);
+                local.rebuild_uid_index_();
+                new (&fil) ProdFiltration(std::move(local));
             })
     ;
 

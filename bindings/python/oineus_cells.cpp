@@ -5,7 +5,7 @@
 #include <vector>
 
 // Reject vertex lists that the C++ Simplex constructor would silently accept and
-// then mis-encode: an empty list, negative indices, or duplicates. The constructor
+// then mis-encode: an empty list, negative indices, duplicates, or ids too large. The constructor
 // sorts and dedups, so e.g. [0,0] and [0,1] would collide on the same uid, and a
 // negative vertex is cast to size_t deep inside the combinatorial-number-system
 // encoder. This runs only at the Python trust boundary -- bulk C++ filtration
@@ -29,6 +29,10 @@ static void validate_simplex_vertices(const oin::Simplex<oin_int>::IdxVector& vs
     std::sort(sorted_vs.begin(), sorted_vs.end());
     if (std::adjacent_find(sorted_vs.begin(), sorted_vs.end()) != sorted_vs.end())
         throw std::invalid_argument("Simplex: vertex indices must be distinct");
+    // the rank sum_i C(v_i, i + 1) must fit below the size tag
+    if (oin::simplex_uid<oin_int>(sorted_vs) == 0)
+        throw std::invalid_argument(
+            "Simplex: vertex ids too large for the uid encoding (sum_i C(v_i, i + 1) over the sorted vertices must be below 2^124)");
 }
 
 // join() adds one vertex to an existing simplex without going through the
@@ -45,6 +49,33 @@ static void validate_join_vertex(const oin::Simplex<oin_int>::IdxVector& vs, oin
             throw std::invalid_argument("Simplex.join: new vertex is already present (would duplicate)");
     if (vs.size() + 1 > 14)
         throw std::invalid_argument("Simplex.join: result exceeds 14 vertices (dimension 13) supported by the uid encoding");
+    std::vector<oin_int> joined(vs.begin(), vs.end());
+    joined.insert(std::upper_bound(joined.begin(), joined.end(), new_vertex), new_vertex);
+    if (oin::simplex_uid<oin_int>(joined) == 0)
+        throw std::invalid_argument("Simplex.join: vertex ids too large for the uid encoding");
+}
+
+// A fat simplex materialized from a bit-packed or Freudenthal filtration can have more
+// vertices, or larger ids, than its uid can encode (simplex_uid returns 0 then)
+template<class S>
+static auto checked_uid(const S& sigma)
+{
+    auto uid = sigma.get_uid();
+    if (uid == 0)
+        throw std::invalid_argument("Simplex.uid: this simplex has no uid (more than 14 vertices, or "
+                "vertex ids too large for its dimension); use its filtration's raw uids instead");
+    return uid;
+}
+
+template<class S>
+static auto checked_boundary(const S& sigma)
+{
+    auto boundary = sigma.boundary();
+    for(const auto& uid : boundary)
+        if (uid == 0)
+            throw std::invalid_argument("Simplex.boundary: the facets of this simplex have no uid (more than 14 "
+                    "vertices, or vertex ids too large for their dimension)");
+    return boundary;
 }
 
 // A cube uid packs (vertex_id << OINEUS_MAX_CUBE_DIM) | face-bits. Reject values the
@@ -165,9 +196,9 @@ void register_oineus_cells(nb::module_& m, bool reg_indep)
         // get_vertices / boundary are SFINAE-gated member templates on Simplex<Int,Enc>
         // (Fat-only), so they are bound via lambdas rather than &Simplex::method pointers.
         .def_prop_ro("vertices", [](const Simplex& s) { return s.get_vertices(); })
-        .def_prop_ro("uid", &Simplex::get_uid)
+        .def_prop_ro("uid", &checked_uid<Simplex>)
         .def_prop_ro("dim", &Simplex::dim)
-        .def("boundary", [](const Simplex& s) { return s.boundary(); })
+        .def("boundary", &checked_boundary<Simplex>)
         .def("join", [](const Simplex& sigma, oin_int new_vertex, oin_int new_id) {
                   validate_join_vertex(sigma.get_vertices(), new_vertex);
                   return sigma.join(new_id, new_vertex);
@@ -240,10 +271,10 @@ void register_oineus_cells(nb::module_& m, bool reg_indep)
             .def_prop_rw("id", &SimplexValue::get_id, &SimplexValue::set_id)
             .def_rw("sorted_id", &SimplexValue::sorted_id_)
             .def_prop_ro("vertices", &SimplexValue::template get_vertices<Simplex>, "simplex vertices")
-            .def_prop_ro("uid", &SimplexValue::get_uid)
+            .def_prop_ro("uid", &checked_uid<SimplexValue>)
             .def_rw("value", &SimplexValue::value_)
             .def_prop_ro("dim", &SimplexValue::dim)
-            .def("boundary", [](const SimplexValue& s) { return s.boundary(); })
+            .def("boundary", &checked_boundary<SimplexValue>)
             .def_prop_ro("combinatorial_simplex", &SimplexValue::get_cell)
             .def_prop_ro("combinatorial_cell", &SimplexValue::get_cell)
             .def("join", [](const SimplexValue& sigma, oin_int new_vertex, oin_real value, oin_int new_id) {

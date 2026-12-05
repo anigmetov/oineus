@@ -104,7 +104,7 @@ cubes, of the grid of cube corners).
 
 ## Cell identity: `uid` and raw uids
 
-Every cell has a `uid`, an integer (a pair of integers for product cells)
+Every cell has a `uid` (within the limits below), an integer (a pair of integers for product cells)
 that identifies the cell by its vertex set. It does not depend on how a filtration stores its cells, so the same
 simplex has the same `uid` in every filtration on the same vertex
 numbering: fat or bit-packed, built on any number of points. Use it to
@@ -117,6 +117,24 @@ sorted_id_in_K = K.sorted_id_by_uid(L.cell(i).uid)
 A `uid` changes when the vertices are renumbered. For cubical and
 Freudenthal filtrations the vertex numbering is the grid position, so a
 `uid` is tied to the grid shape.
+
+The `uid` of a simplex packs its rank in the combinatorial number
+system and its number of vertices into 128 bits, so it exists only for
+simplices with at most 14 vertices (dimension 13) and not too large
+vertex ids: up to dimension 3 any id below 4e9 is fine; the largest ids
+are about 7.6e7 in dimension 4, 5e6 in dimension 5, 7.3e5 in dimension
+6, 1.7e5 in dimension 7, 2.4e4 in dimension 9 and 2.8e3 in dimension 13.
+A filtration of fat simplices (`oineus.Simplex`) beyond these limits is
+rejected with an error. `vr_filtration` stores fat simplices with
+`packed=False`, or when no bit-packed word fits, for example with more
+than 2.1e6 points at `max_dim=5`; `freudenthal_filtration` does with
+`slim=False` or `wrap=True`. Bit-packed and slim Freudenthal filtrations
+hold larger simplices, but reading `uid` from such a cell raises
+`ValueError` (so does `boundary()` when its facets are beyond the
+limits too); use the raw uids below for them.
+
+Distinct cells of one filtration have distinct uids: a filtration given
+the same cell twice is rejected.
 
 Internally a filtration may key its cells differently: bit-packed
 point-cloud filtrations pack the vertex ids into one 64- or 128-bit word,

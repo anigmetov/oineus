@@ -1,3 +1,4 @@
+import math
 import pickle
 
 import numpy as np
@@ -419,6 +420,44 @@ def test_simplex_dimension_limit(cls):
     _ = cls(list(range(14)))                 # dim 13, ok
     with pytest.raises(ValueError):
         cls(list(range(15)))                 # dim 14, would collide
+
+
+@pytest.mark.parametrize("cls", [oin.Simplex, oin.CombinatorialSimplex])
+def test_simplex_rank_limit(cls):
+    # the rank sum_i C(v_i, i + 1) of the sorted vertices must stay below 2^124, where the
+    # size tag starts; beyond it the uid would alias another simplex
+    a = 2 ** 60
+    assert cls([a, 2 * a]).uid == (3 << 124) | 2 ** 121   # rank a + C(2a, 2) = 2^121 fits
+    with pytest.raises(ValueError):
+        cls([3 * a, 6 * a])                  # rank 2^124 + 2^121
+    with pytest.raises(ValueError):
+        cls([a, a + 1, a + 2])
+    # a 4-simplex fits on vertex ids up to about 7.6e7
+    vs = list(range(7 * 10**7 - 5, 7 * 10**7))
+    assert cls(vs).uid == (6 << 124) | sum(math.comb(v, i + 1) for i, v in enumerate(vs))
+    with pytest.raises(ValueError):
+        cls(list(range(8 * 10**7 - 5, 8 * 10**7)))
+    join = (lambda s, v: s.join(v, 0.0)) if cls is oin.Simplex else (lambda s, v: s.join(v))
+    with pytest.raises(ValueError):
+        join(cls([a, 2 * a]), 6 * a)
+
+
+def test_duplicate_cells_are_rejected():
+    # two cells with one uid: the second used to overwrite the first in the uid index and
+    # leave a spurious essential H1 bar
+    cells = [oin.Simplex([0], 0.0), oin.Simplex([1], 0.0), oin.Simplex([0, 1], 1.0),
+             oin.Simplex([0, 1], 2.0)]
+    with pytest.raises(RuntimeError, match="same uid"):
+        oin.Filtration(cells)
+    d = oin.GridDomain_1D(4)
+    with pytest.raises(RuntimeError, match="same uid"):
+        oin.Filtration([oin.Cube_1D(d, 0, 0.0), oin.Cube_1D(d, 0, 1.0)])
+    # unpickling rebuilds the uid index, so it checks the cells too
+    fil = oin.Filtration(cells[:3])
+    state = list(fil.__getstate__())
+    state[1] = list(state[1]) + [oin.Simplex([0, 1], 2.0)]
+    with pytest.raises(RuntimeError, match="same uid"):
+        type(fil).__new__(type(fil)).__setstate__(tuple(state))
 
 
 def test_cube_opposite_corner_validation():
