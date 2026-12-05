@@ -67,6 +67,17 @@ static auto checked_uid(const S& sigma)
     return uid;
 }
 
+// the ProdSimplex overloads that take cells skip validate_simplex_vertices, and a cell
+// materialized from a bit-packed or Freudenthal filtration can be beyond the uid's limits
+template<class P>
+static P checked_product(P prod)
+{
+    if (oin::has_unencodable_uid(prod))
+        throw std::invalid_argument("ProdSimplex: a factor has no uid (more than 14 vertices, or "
+                "vertex ids too large for its dimension)");
+    return std::move(prod);
+}
+
 template<class S>
 static auto checked_boundary(const S& sigma)
 {
@@ -238,10 +249,9 @@ void register_oineus_cells(nb::module_& m, bool reg_indep)
         .def(nb::hash(nb::self))
         .def("__getstate__", [](const ProdSimplex& sigma) ->ProdSimplexStateTuple { return std::make_tuple(sigma.id_, sigma.get_factor_1(), sigma.get_factor_2()); })
         .def("__setstate__", [](ProdSimplex& sigma, const ProdSimplexStateTuple& state) {
-            new (&sigma) ProdSimplex();
-            sigma.id_ = std::get<0>(state);
-            sigma.cell_1_ = std::get<1>(state);
-            sigma.cell_2_ = std::get<2>(state);
+            ProdSimplex local = checked_product(ProdSimplex(std::get<1>(state), std::get<2>(state)));
+            local.id_ = std::get<0>(state);
+            new (&sigma) ProdSimplex(std::move(local));
          })
         .def("__repr__", [](const ProdSimplex& sigma) {
           std::stringstream ss;
@@ -310,13 +320,13 @@ void register_oineus_cells(nb::module_& m, bool reg_indep)
                     nb::arg("vertices_2"),
                     nb::arg("value"))
             .def("__init__", [](ProdSimplexValue* p, const SimplexValue& sigma, const SimplexValue& tau, oin_real value) {
-                      new (p) ProdSimplexValue(ProdSimplex(sigma.get_cell(), tau.get_cell()), value);
+                      new (p) ProdSimplexValue(checked_product(ProdSimplex(sigma.get_cell(), tau.get_cell())), value);
                     },
                     nb::arg("cell_1"),
                     nb::arg("cell_2"),
                     nb::arg("value"))
             .def("__init__", [](ProdSimplexValue* p, const Simplex& sigma, const Simplex& tau, oin_real value) {
-                      new (p) ProdSimplexValue(ProdSimplex(sigma, tau), value);
+                      new (p) ProdSimplexValue(checked_product(ProdSimplex(sigma, tau)), value);
                     },
                     nb::arg("cell_1"),
                     nb::arg("cell_2"),
@@ -337,10 +347,8 @@ void register_oineus_cells(nb::module_& m, bool reg_indep)
             .def(nb::hash(nb::self))
             .def("__getstate__", [](const ProdSimplexValue& sigma) -> ProdSimplexValueStateTuple { return std::make_tuple(sigma.value_, sigma.sorted_id_, sigma.cell_); })
             .def("__setstate__", [](ProdSimplexValue& sigma, const ProdSimplexValueStateTuple& state) {
-                new (&sigma) ProdSimplexValue();
-                sigma.value_ = std::get<0>(state);
+                new (&sigma) ProdSimplexValue(checked_product(std::get<2>(state)), std::get<0>(state));
                 sigma.sorted_id_ = std::get<1>(state);
-                sigma.cell_ = std::get<2>(state);
              })
             .def("__repr__", [](const ProdSimplexValue& sigma) {
                       std::stringstream ss;

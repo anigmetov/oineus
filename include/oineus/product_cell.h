@@ -111,6 +111,12 @@ struct ProductCell {
     using UidSet = std::unordered_set<Uid, UidHasher>;
 };
 
+template<class CellA, class CellB>
+bool has_unencodable_uid(const ProductCell<CellA, CellB>& sigma)
+{
+    return has_unencodable_uid(sigma.cell_1_) or has_unencodable_uid(sigma.cell_2_);
+}
+
 template<class Cell, class Real>
 std::vector<size_t> get_inclusion_mapping(const Filtration<Cell, Real>& fil_domain, const Filtration<Cell, Real>& fil_target)
 {

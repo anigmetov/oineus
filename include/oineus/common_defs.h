@@ -68,6 +68,11 @@ namespace oineus {
     //   vertex ids. False for grid cells, whose vertex ids are linearized grid positions.
     template<class Cell>
     struct VertexIdsIndependentOfGeometry : std::false_type {};
+    // has_unencodable_uid(cell): the cell's uid does not identify it (a fat simplex beyond
+    //   the limits of simplex_uid, or a product with such a factor). Overloaded next to
+    //   those cells, found by argument-dependent lookup.
+    template<class Cell>
+    bool has_unencodable_uid(const Cell&) { return false; }
 
     constexpr size_t plus_inf = std::numeric_limits<size_t>::max();
 

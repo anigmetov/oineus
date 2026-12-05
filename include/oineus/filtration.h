@@ -50,6 +50,7 @@ namespace oineus {
         using Cell = CellWithValue<UnderCell_, Real>;
         using UidHasher = typename UnderCell_::UidHasher;
         using Int = typename Cell::Int;
+        static_assert(std::is_signed_v<Int>, "Filtration: Int must be signed (-1 marks an absent cell)");
         // Cell storage routed through jemalloc when the build links it (see
         // JeAllocator in common_defs.h). Type/ABI identical whether jemalloc is
         // ON or OFF -- the flag only changes the malloc backend. This is the
@@ -226,14 +227,13 @@ namespace oineus {
                 uid_to_sorted_id.clear();
                 uid_to_sorted_id.reserve(size());
                 for (size_t s = 0; s < size(); ++s) {
-                    if constexpr (is_fat_simplex_v<UnderCell_>)
-                        if (cells_[s].get_uid() == 0) {
-                            std::stringstream ss;
-                            ss << "Filtration: cannot encode the uid of " << cells_[s]
-                               << ": a simplex needs non-negative vertex ids, at most 14 vertices,"
-                               << " and sum_i C(v_i, i + 1) < 2^124 over its sorted vertices v_i";
-                            throw std::runtime_error(ss.str());
-                        }
+                    if (has_unencodable_uid(cells_[s].get_cell())) {
+                        std::stringstream ss;
+                        ss << "Filtration: cannot encode the uid of " << cells_[s]
+                           << ": a simplex (each factor of a product cell) needs non-negative vertex ids,"
+                           << " at most 14 vertices, and sum_i C(v_i, i + 1) < 2^124 over its sorted vertices v_i";
+                        throw std::runtime_error(ss.str());
+                    }
                     auto [iter, inserted] = uid_to_sorted_id.try_emplace(cells_[s].get_uid(), static_cast<Int>(s));
                     if (not inserted)
                         throw_duplicate_uid_(iter->second, s);

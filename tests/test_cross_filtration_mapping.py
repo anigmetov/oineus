@@ -573,6 +573,17 @@ def test_packed_cells_beyond_the_fat_uid():
         top.uid
     with pytest.raises(ValueError, match="no uid"):
         top.boundary()
+    # nor can it be a factor of a product cell (keywords select the overloads taking cells)
+    p = oin.Simplex([100], 0.0)
+    for factor, other in ((top, p), (top.combinatorial_cell, p.combinatorial_cell)):
+        with pytest.raises(ValueError, match="a factor has no uid"):
+            oin.ProdSimplex(cell_1=factor, cell_2=other, value=1.0)
+        with pytest.raises(ValueError, match="a factor has no uid"):
+            oin.ProdSimplex(cell_1=other, cell_2=factor, value=1.0)
+    # nor be restored as one from a pickle state
+    prod_type = type(oin.ProdSimplex(cell_1=p, cell_2=p, value=1.0).combinatorial_cell)
+    with pytest.raises(ValueError, match="a factor has no uid"):
+        prod_type.__new__(prod_type).__setstate__((0, top.combinatorial_cell, p.combinatorial_cell))
     small = K.cell(K.size_in_dimension(0) + 1)
     assert K.sorted_id_by_uid(small.uid) == small.sorted_id
     K2 = pickle.loads(pickle.dumps(K))

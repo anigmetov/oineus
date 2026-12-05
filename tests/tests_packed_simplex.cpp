@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
 #include <array>
@@ -414,4 +415,29 @@ TEST_CASE("cross-filtration matching and raw uids: packed filtrations of differe
     REQUIRE(oineus::map_sorted_ids(narrow, filled) == identity);
     REQUIRE(oineus::map_sorted_ids(filled, narrow, {}, /*n_threads=*/3) == identity);
     REQUIRE(oineus::map_sorted_ids(master, master) == identity);
+}
+
+TEST_CASE("fat uid: a product filtration rejects a factor the uid cannot encode")
+{
+    using Prod = oineus::ProductCell<FatSimplex, FatSimplex>;
+    using ProdFiltration = oineus::Filtration<Prod, Real>;
+
+    typename FatSimplex::IdxVector big;
+    for (Int v = 0; v < 15; ++v)
+        big.push_back(v);
+    const FatSimplex too_big(big), p(typename FatSimplex::IdxVector{100});
+    REQUIRE(has_unencodable_uid(too_big));
+    REQUIRE(has_unencodable_uid(Prod(too_big, p)));
+    REQUIRE(has_unencodable_uid(Prod(p, too_big)));
+    REQUIRE_FALSE(has_unencodable_uid(Prod(p, p)));
+
+    // one product per dimension 0..14 (a valid dimension layout), only the last one unencodable
+    typename ProdFiltration::CellVector cells;
+    typename FatSimplex::IdxVector prefix;
+    for (Int v = 0; v < 15; ++v) {
+        prefix.push_back(v);
+        cells.emplace_back(Prod(FatSimplex(prefix), p), static_cast<Real>(v));
+    }
+    REQUIRE_THROWS_WITH(ProdFiltration(std::move(cells), /*negate=*/false),
+            Catch::Matchers::ContainsSubstring("cannot encode"));
 }

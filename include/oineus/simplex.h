@@ -504,8 +504,8 @@ template<class Int, class Enc> struct VertexIdsIndependentOfGeometry<Simplex<Int
 template<class Int> struct VertexIdsIndependentOfGeometry<Fat<Int>> : std::true_type {};
 
 // fat simplices: uid 0 marks a vertex set that simplex_uid cannot encode
-template<class Cell> inline constexpr bool is_fat_simplex_v = false;
-template<class Int> inline constexpr bool is_fat_simplex_v<Simplex<Int, Fat<Int>>> = true;
+template<class Int>
+bool has_unencodable_uid(const Simplex<Int, Fat<Int>>& sigma) { return sigma.get_uid() == 0; }
 }
 
 namespace std {
