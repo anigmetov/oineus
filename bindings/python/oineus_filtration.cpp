@@ -12,6 +12,28 @@ static const char* const k_raw_uids_doc =
     "filtration and filtrations with the same encoding and geometry, e.g. its\n"
     "subfiltrations. For bit-packed and Freudenthal filtrations it differs from cell.uid,\n"
     "which identifies a cell by its vertex set in every filtration.";
+static const char* const k_induced_subfiltration_doc =
+    "Subfiltration induced by a vertex set: the cells all of whose vertices v have\n"
+    "vertex_mask[v] true, keeping this filtration's order, values and encoding, so it pairs\n"
+    "with this filtration directly, e.g. as L in kernel/image/cokernel persistence.\n"
+    "vertex_mask is a 1-D numpy bool array or a list of Python bools with one entry per\n"
+    "vertex id: the point index for point-cloud filtrations, the C-order linear index of\n"
+    "the grid vertex for Freudenthal and cubical filtrations (for cubes, of the grid of\n"
+    "cube corners). For Vietoris-Rips with a common threshold the result is the VR\n"
+    "filtration of the masked points (in this vertex numbering); it is NOT the alpha\n"
+    "filtration of the masked points, which depends on all of them. Simplicial and cubical\n"
+    "filtrations.";
+
+// induced_subfiltration with the vertex mask given as a numpy bool array (the std::vector<bool>
+// overload takes lists)
+using VertexMaskArray = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+template<class Fil>
+Fil induced_subfiltration_from_array(Fil& fil, VertexMaskArray mask, int n_threads)
+{
+    std::vector<bool> vertex_mask(mask.data(), mask.data() + mask.shape(0));
+    return fil.induced_subfiltration(vertex_mask, n_threads);
+}
+
 static const char* const k_sorted_ids_by_raw_uids_doc =
     "sorted_id of the cell with each raw uid (see raw_uids), as a list; -1 where this\n"
     "filtration has no such cell. Raw uids taken from a filtration of another type, grid\n"
@@ -346,6 +368,12 @@ void register_slim_filtration(nb::module_& m)
                 "True if the cells (sorted_ids) are closed under cofaces.")
         .def("without_cells", &Fil::without_cells, nb::arg("cells_to_remove"), nb::rv_policy::move,
                 "Subfiltration with the given cells (sorted_ids) removed; survivors keep order.")
+        .def("induced_subfiltration", &induced_subfiltration_from_array<Fil>, nb::arg("vertex_mask").noconvert(),
+                nb::arg("n_threads") = 1, nb::rv_policy::move,
+                nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(), k_induced_subfiltration_doc)
+        .def("induced_subfiltration", &Fil::induced_subfiltration, nb::arg("vertex_mask"),
+                nb::arg("n_threads") = 1, nb::rv_policy::move,
+                nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(), k_induced_subfiltration_doc)
         .def("reset_ids_to_sorted_ids", &Fil::reset_ids_to_sorted_ids)
         // Fast path: a contiguous Real-dtype buffer (numpy/torch) is read directly into the
         // cells, no per-element Python conversion and no intermediate vector. Registered before
@@ -525,6 +553,12 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
                     "True if the cells (sorted_ids) are closed under cofaces (removable as a filtration).")
             .def("without_cells", &Filtration::without_cells, nb::arg("cells_to_remove"), nb::rv_policy::move,
                     "Subfiltration with the given cells (sorted_ids) removed; survivors keep order.")
+            .def("induced_subfiltration", &induced_subfiltration_from_array<Filtration>, nb::arg("vertex_mask").noconvert(),
+                    nb::arg("n_threads") = 1, nb::rv_policy::move,
+                    nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(), k_induced_subfiltration_doc)
+            .def("induced_subfiltration", &Filtration::induced_subfiltration, nb::arg("vertex_mask"),
+                    nb::arg("n_threads") = 1, nb::rv_policy::move,
+                    nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(), k_induced_subfiltration_doc)
             .def("reset_ids_to_sorted_ids", &Filtration::reset_ids_to_sorted_ids)
             // Fast path: a contiguous Real-dtype buffer (numpy/torch) is read directly into the
             // cells, no per-element Python conversion and no intermediate vector. Registered before

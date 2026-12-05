@@ -306,3 +306,53 @@ def test_min_filtration_and_induced_matching_reject_different_complexes():
     f3 = oin.list_to_filtration([(0, [0], 0.0), (1, [1], 0.0), (2, [2], 0.0), (3, [0, 1], 2.0)])
     assert oin.min_filtration(f1, f3).size() == 4
     assert len(oin.get_induced_matching(f3, f1)) >= 1
+
+
+def _cell_set(fil):
+    return sorted((tuple(c.vertices), round(c.value, 12)) for c in fil.cells())
+
+
+def test_induced_subfiltration_vr_is_vr_of_the_subset():
+    rng = np.random.default_rng(11)
+    X = rng.random((30, 2))
+    kw = dict(max_dim=2, max_diameter=0.4)
+    K = oin.vr_filtration(X, **kw)
+    in_A = np.zeros(30, dtype=bool)
+    in_A[:12] = True
+    L = K.induced_subfiltration(in_A)
+    assert type(L) is type(K)
+    assert _cell_set(L) == _cell_set(oin.vr_filtration(X[:12], **kw))
+    assert _cell_set(K.induced_subfiltration(in_A.tolist(), n_threads=4)) == _cell_set(L)
+    # restricted from K: same encoding, same values, and K's order on ties, so KICR needs no
+    # re-encoding or re-sorting
+    in_K = np.asarray(K.sorted_ids_by_raw_uids(L.raw_uids()))
+    assert np.all(in_K >= 0) and np.all(np.diff(in_K) > 0)
+    assert _kicr(K, L) == _kicr(oin.vr_filtration(X, packed=False, **kw),
+                                oin.vr_filtration(X[:12], packed=False, **kw))
+
+    with pytest.raises(ValueError, match="no entry for vertex"):
+        K.induced_subfiltration(in_A[:10])
+    with pytest.raises(TypeError):
+        K.induced_subfiltration(np.arange(30))              # not a mask
+
+    # no vertices: an empty filtration with the usual empty dimension ranges
+    empty = K.induced_subfiltration(np.zeros(30, dtype=bool))
+    assert empty.size() == 0 and list(empty.dim_first) == [0] and list(empty.dim_last) == [-1]
+
+
+def test_induced_subfiltration_grids():
+    rng = np.random.default_rng(12)
+    a = rng.random((5, 6))
+    # vertex ids are C-order linear indices of the grid points
+    in_crop = np.zeros(a.shape, dtype=bool)
+    in_crop[1:4, 2:5] = True
+    in_crop = in_crop.ravel()
+    for name, build in (("freudenthal", oin.freudenthal_filtration), ("cube", oin.cube_filtration)):
+        K = build(a)
+        L = K.induced_subfiltration(in_crop)
+        vertex_values = sorted(c.value for c in L.cells() if c.dim == 0)
+        assert vertex_values == sorted(a[1:4, 2:5].ravel().tolist()), name
+        crop_fil = build(a[1:4, 2:5])
+        assert L.size() == crop_fil.size(), name
+        assert sorted(c.value for c in L.cells()) == sorted(c.value for c in crop_fil.cells()), name
+        assert L.size() == K.induced_subfiltration(in_crop, n_threads=3).size()

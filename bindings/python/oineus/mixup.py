@@ -451,15 +451,18 @@ def mixup_barcodes(A, B, max_dim=1, max_diameter=None, n_threads=1):
         # so every finite bar of L, and therefore every image death, is below
         max_diameter = float(max_distance(A)) if len(A) >= 2 else 0.0
 
-    # fat cells: L and K must have the same cell type, and packed VR picks a 64- or
-    # 128-bit word from the point count, so packed L and K could differ in type
-    L = vr_filtration(A, max_dim=max_dim + 1, max_diameter=max_diameter,
-                      packed=False, n_threads=n_threads)
+    # K = VR(A u B), and L = its subcomplex spanned by A's points, which is VR(A) since both
+    # use the same threshold. Restricting K (rather than building VR(A) separately) gives L
+    # K's cell type -- packed VR picks a 64- or 128-bit word from the point count -- and its
+    # order on ties.
+    union = A if len(B) == 0 else np.vstack([A, B])
+    K = vr_filtration(union, max_dim=max_dim + 1, max_diameter=max_diameter,
+                      n_threads=n_threads)
     if len(B) == 0:
-        K = L
+        L = K
     else:
-        union = np.vstack([A, B])
-        K = vr_filtration(union, max_dim=max_dim + 1, max_diameter=max_diameter,
-                          packed=False, n_threads=n_threads)
+        in_A = np.zeros(len(union), dtype=bool)
+        in_A[:len(A)] = True
+        L = K.induced_subfiltration(in_A, n_threads=n_threads)
 
     return mixup_barcodes_of_filtrations(K, L, max_dim=max_dim, n_threads=n_threads)

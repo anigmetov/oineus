@@ -173,8 +173,9 @@ def mixup_barcodes(A, B, max_dim=1, max_diameter=None, eps=1e-6, n_threads=1):
     diagram sizes are data-dependent, so do not jit/vmap through this call;
     use it inside the function passed to jax.grad.
     """
-    from .. import max_distance, vr_filtration
+    from .. import max_distance
     import eagerpy as epy
+    import numpy as np
 
     backend = infer_backend(A)
     if backend is None:
@@ -209,22 +210,26 @@ def mixup_barcodes(A, B, max_dim=1, max_diameter=None, eps=1e-6, n_threads=1):
     else:
         union = A
 
-    # L must be built in the same Real as the union filtration K (float32
-    # tensors run the whole pipeline in float32; if concatenation promoted
-    # a mixed-dtype A, B pair, A follows the promoted dtype)
+    # A as numpy in the Real of the union filtration K (float32 tensors run the
+    # whole pipeline in float32; if concatenation promoted a mixed-dtype A, B
+    # pair, A follows the promoted dtype), for the default threshold
     A_np = tensor_to_real_numpy(epy.astensor(A),
                                 dtype=real_dtype_for_tensor(epy.astensor(union)))
 
     if max_diameter is None or max_diameter < 0:
         max_diameter = float(max_distance(A_np)) if len(A_np) >= 2 else 0.0
 
-    # differentiable filtration of the union; fat cells (see oineus.mixup:
-    # packed VR picks its word size from the point count, so packed K and L
-    # could have different cell types)
+    # differentiable filtration of the union; L = its subcomplex spanned by A's points (= VR(A),
+    # same threshold), restricted from K's own filtration so it has K's cell type and values
+    # (see oineus.mixup)
     K = diff_vr_filtration(union, max_dim=max_dim + 1, max_diameter=max_diameter,
-                           eps=eps, packed=False, n_threads=n_threads)
-    L = vr_filtration(A_np, max_dim=max_dim + 1, max_diameter=max_diameter,
-                      packed=False, n_threads=n_threads)
+                           eps=eps, packed=True, n_threads=n_threads)
+    if have_B:
+        in_A = np.zeros(K.under_fil.n_vertices(), dtype=bool)
+        in_A[:len(A_np)] = True
+        L = K.under_fil.induced_subfiltration(in_A, n_threads=n_threads)
+    else:
+        L = K.under_fil
 
     # the non-diff core runs the KICR reduction and the birth-cell matching;
     # only its index triples are used here -- the values are re-gathered

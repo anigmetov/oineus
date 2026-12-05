@@ -128,8 +128,8 @@ def function_delaunay_bifiltration(points, labels, *,
 
     where I is the incremental Delaunay complex of Alonso-Kerber-Lam-
     Lesnick and every simplex carries the (squared) radius of the minimum
-    enclosing ball of its vertices. L is built with K.subfiltration, so
-    shared cells have identical uids and values -- feed the pair directly
+    enclosing ball of its vertices. L is K.induced_subfiltration of group
+    A, so shared cells have identical uids and values -- feed the pair directly
     to compute_kernel_image_cokernel_reduction or
     mixup_barcodes_of_filtrations.
 
@@ -295,6 +295,5 @@ def function_delaunay_bifiltration(points, labels, *,
         vals_by_dim.append(np.ascontiguousarray(vals, dtype=dt))
 
     K = sub._filtration_from_arrays(verts_by_dim, vals_by_dim, n_threads=n_threads)
-    is_a_list = is_a.tolist()
-    L = K.subfiltration(lambda s: all(is_a_list[v] for v in s.vertices))
+    L = K.induced_subfiltration(np.ascontiguousarray(is_a, dtype=bool), n_threads=n_threads)
     return K, L

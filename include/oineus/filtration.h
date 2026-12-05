@@ -1052,14 +1052,77 @@ namespace oineus {
             }
             result.rebuild_uid_index_();
 
-            if (result.size() == 0)
+            if (result.size() == 0) {
+                // the dimension ranges of an empty filtration, as the constructor sets them
+                result.set_dim_info();
                 return result;
+            }
 
             dim_type max_dim = result.cells_.back().dim();
 
             result.set_dim_info(max_dim, dims);
 
             return result;
+        }
+
+        // The subfiltration induced by a vertex set: the cells all of whose vertices v have
+        // vertex_mask[v] set, with this filtration's order, values and encoding, so it pairs
+        // with this filtration without any re-encoding (e.g. as L in KICR). For Vietoris-Rips
+        // this is the VR filtration of the masked points (in this vertex numbering) when both
+        // use the same threshold; it is not the alpha filtration of the masked points, which
+        // depends on all of them. Simplicial and cubical cells only.
+        Filtration induced_subfiltration(const std::vector<bool>& vertex_mask, int n_threads = 1)
+        {
+            std::vector<char> keep(size(), 0);
+            std::atomic<bool> outside {false};
+            std::atomic<Int> outside_vertex {0};
+            auto in_mask = [&](Int v) {
+                if (v < 0 or static_cast<size_t>(v) >= vertex_mask.size()) {
+                    bool expected = false;
+                    if (outside.compare_exchange_strong(expected, true))
+                        outside_vertex.store(v);
+                    return false;
+                }
+                return static_cast<bool>(vertex_mask[static_cast<size_t>(v)]);
+            };
+            auto test_cell = [&](size_t s) {
+                const UnderCell_& cell = cells_[s].get_cell();
+                bool all_in = true;
+                if constexpr (requires { cell.vertices(geometry_); }) {
+                    for(Int v : cell.vertices(geometry_))
+                        all_in = in_mask(v) and all_in;
+                } else if constexpr (requires { cell.get_vertices(geometry_); }) {
+                    // cubes: corner grid points
+                    for(const auto& p : cell.get_vertices(geometry_))
+                        all_in = in_mask(geometry_.point_to_id(p)) and all_in;
+                } else {
+                    static_assert(sizeof(UnderCell_) == 0, "induced_subfiltration: cells have no vertices");
+                }
+                keep[s] = all_in;
+            };
+
+            if (n_threads <= 1) {
+                for(size_t s = 0; s < size(); ++s) {
+                    if (s % 4096 == 0 and oineus::interrupted())
+                        throw oineus::interrupted_exception{};
+                    test_cell(s);
+                }
+            } else {
+                tf::Executor executor(n_threads);
+                tf::Taskflow taskflow;
+                taskflow.for_each_index(static_cast<size_t>(0), size(), static_cast<size_t>(1), [&](size_t s) {
+                    if (not oineus::interrupted())
+                        test_cell(s);
+                });
+                executor.run(taskflow).get();
+                if (oineus::interrupted())
+                    throw oineus::interrupted_exception{};
+            }
+            if (outside.load())
+                throw std::invalid_argument("vertex_mask has no entry for vertex " + std::to_string(outside_vertex.load())
+                        + " (it has " + std::to_string(vertex_mask.size()) + " entries; it needs one per vertex id)");
+
+            return subfiltration([&keep](const Cell& cell) { return keep[static_cast<size_t>(cell.get_sorted_id())] != 0; });
         }
 
         auto begin() { return cells_.begin(); }
