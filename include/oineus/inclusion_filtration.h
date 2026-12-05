@@ -37,6 +37,8 @@ public:
             n_threads_(n_threads)
     {
         check_sizes();
+        if (fil_domain_.negate() != fil_codomain_.negate())
+            throw std::runtime_error("induced matching: both filtrations must be sublevel, or both superlevel (negate)");
         // both filtrations are on the same complex: find each codomain cell in the domain
         // once (by vertex set, so the two may use different encodings of the same cells)
         codomain_to_domain_ = map_sorted_ids(fil_codomain_, fil_domain_, {}, n_threads_);
@@ -51,7 +53,7 @@ public:
         if (fil_domain_.max_dim() != fil_codomain_.max_dim())
             throw std::runtime_error("not supported");
 
-        for(dim_type d = 0 ; d < fil_domain_.max_dim() ; ++d) {
+        for(dim_type d = 0 ; d <= fil_domain_.max_dim() ; ++d) {
             if (fil_domain_.size_in_dimension(d) != fil_codomain_.size_in_dimension(d))
                 throw std::runtime_error("not supported");
         }
@@ -111,7 +113,7 @@ public:
         return result;
     }
 
-    Real domain_negate() const { return fil_domain_.negate(); }
+    bool domain_negate() const { return fil_domain_.negate(); }
     bool codomain_negate() const { return fil_codomain_.negate(); }
 
     template<typename C, typename R>
@@ -163,70 +165,62 @@ std::unordered_map<P, P> compose_matchings(const std::unordered_map<P, P>& a_to_
     return a_to_c;
 }
 
+// Image persistence of H(domain) -> H(codomain). dcmp is the reduced image matrix: columns are
+// codomain cells in codomain order, rows are domain sorted_ids. dcmp_domain is the reduced
+// domain filtration. A bar is born at a domain cell's value and dies at a codomain cell's value.
 template<class Cell, class Real>
-Diagrams<Real> get_image_diagram(const VRUDecomposition<typename Cell::Int>& dcmp, InclusionFiltration<Cell, Real>& fil, bool include_inf_points)
+Diagrams<Real> get_image_diagram(const VRUDecomposition<typename Cell::Int>& dcmp,
+        const VRUDecomposition<typename Cell::Int>& dcmp_domain,
+        InclusionFiltration<Cell, Real>& fil, bool include_inf_points)
 {
     using Int = typename Cell::Int;
 
-    if (not dcmp.is_reduced)
+    if (not dcmp.is_reduced or not dcmp_domain.is_reduced)
         throw std::runtime_error("Cannot compute diagram from non-reduced matrix, call reduce_parallel");
+    if (dcmp.dualize() or dcmp_domain.dualize())
+        throw std::runtime_error("get_image_diagram: only homology (dualize = false) is supported");
+    // both are read from their R columns
+    if (dcmp.is_pivots_only() or dcmp_domain.is_pivots_only())
+        throw std::runtime_error("get_image_diagram: R is unavailable after diagram-only reduction");
 
     Diagrams<Real> result = fil.size() == 0 ? Diagrams<Real>() : Diagrams<Real>(fil.max_dim());
 
-    std::unordered_set<size_t> unmatched_positive;
+    const bool negate = fil.domain_negate();
+    std::vector<char> is_pivot_row(fil.size(), 0);
 
-    auto& r_data = dcmp.r_data;
-
-    if (include_inf_points) {
-        for(size_t col_idx = 0 ; col_idx < r_data.size() ; ++col_idx) {
-            auto col = &r_data[col_idx];
-
-            if (is_zero(col)) {
-                unmatched_positive.insert(fil.col_index(col_idx, dcmp.dualize()));
-                continue;
-            }
-        }
-    }
-
-    for(size_t col_idx = 0 ; col_idx < r_data.size() ; ++col_idx) {
-        auto col = &r_data[col_idx];
-
-        if (is_zero(col))
+    for(size_t col_idx = 0 ; col_idx < dcmp.n_cols_total() ; ++col_idx) {
+        if (dcmp.r_is_zero(col_idx))
             continue;
 
         // finite point
-        Int birth_idx = fil.row_index(low(col), dcmp.dualize());
-        Int death_idx = fil.col_index(col_idx, dcmp.dualize());
-
-        if (include_inf_points)
-            unmatched_positive.erase(birth_idx);
-
-        dim_type dim = fil.dim_by_sorted_id(birth_idx);
+        Int birth_idx = dcmp.r_low(col_idx);
+        Int death_idx = col_idx;
+        is_pivot_row[birth_idx] = 1;
 
         Real birth = fil.row_value(birth_idx);
         Real death = fil.col_value(death_idx);
 
-        bool include_point = birth != death;
-        if (include_point) {
-            if (dcmp.dualize()) {
-                result.add_point(dim - 1, death, birth, death_idx, birth_idx);
-            } else {
-                result.add_point(dim, birth, death, birth_idx, death_idx);
-            }
-        }
+        // the class dies in the codomain no later than it is born in the domain
+        // (codomain values can be smaller): no bar
+        if (negate ? birth <= death : birth >= death)
+            continue;
+
+        result.add_point(fil.dim_by_sorted_id(birth_idx), birth, death, birth_idx, death_idx);
     }
 
     if (include_inf_points) {
-        for(size_t row_idx: unmatched_positive) {
-            // finite point
-            Int birth_idx = fil.row_index(row_idx, dcmp.dualize());
+        // a domain cycle (positive cell) whose class never becomes a boundary in the codomain
+        for(size_t birth_idx = 0 ; birth_idx < fil.size() ; ++birth_idx) {
+            if (is_pivot_row[birth_idx] or not dcmp_domain.is_positive(birth_idx))
+                continue;
+
             Int death_idx = std::numeric_limits<Int>::max();
 
             dim_type dim = fil.dim_by_sorted_id(birth_idx);
 
             Real birth = fil.row_value(birth_idx);
             Real death = std::numeric_limits<Real>::infinity();
-            if (fil.domain_negate())
+            if (negate)
                 death = -death;
 
             result.add_point(dim, birth, death, birth_idx, death_idx);
@@ -258,18 +252,8 @@ auto get_induced_matching(const Filtration<Cell, Real>& fil_domain, const Filtra
     if (fil_domain.size() != fil_codomain.size())
         throw std::runtime_error("bad sizes");
 
-    std::vector<Int> old_ids_dom(fil_domain.size()), old_ids_cod(fil_codomain.size());
-    std::vector<Real> domain_values(fil_domain.size()), codomain_values(fil_codomain.size());
-
-    for(size_t i = 0 ; i < fil_domain.size() ; ++i) {
-        // tau = f(sigma)
-        const auto& sigma = fil_domain.cells()[i];
-        const auto& tau = fil_codomain.cells()[i];
-        old_ids_dom[i] = sigma.get_id();
-        old_ids_cod[i] = tau.get_id();
-        domain_values[i] = sigma.get_value();
-        codomain_values[i] = tau.get_value();
-    }
+    if (fil_domain.size() == 0)
+        return induced_matching;
 
     InclusionFiltration<Cell, Real> ifil(fil_domain, fil_codomain, n_threads);
 
@@ -293,11 +277,11 @@ auto get_induced_matching(const Filtration<Cell, Real>& fil_domain, const Filtra
 
     bool include_infinite_points = true;
 
-    auto image_diagrams = get_image_diagram(dcmp_image, ifil, include_infinite_points);
+    auto image_diagrams = get_image_diagram(dcmp_image, dcmp_dom, ifil, include_infinite_points);
     auto domain_diagrams = dcmp_dom.diagram(fil_domain, include_infinite_points);
     auto codomain_diagrams = dcmp_cod.diagram(fil_codomain, include_infinite_points);
 
-    for(dim_type d = 0 ; d < fil_domain.max_dim(); ++d) {
+    for(dim_type d = 0 ; d <= fil_domain.max_dim(); ++d) {
 
         if (result_dim != static_cast<dim_type>(-1) and result_dim != d) {
             continue;
@@ -329,8 +313,6 @@ auto get_induced_matching(const Filtration<Cell, Real>& fil_domain, const Filtra
             // if there are no image bars with this birth, image_bars will be empty and the for loop will not be executed
             auto& image_bars = birth_to_image_bars[birth];
 
-            // TODO: sort domain_bars, image_bars by persistence
-            // for now, assume general position, domain_bars and image_bars have size 1
             for(size_t i = 0 ; i < std::min(domain_bars.size(), image_bars.size()) ; ++i) {
                 domain_to_image[domain_bars[i]] = image_bars[i];
             }
