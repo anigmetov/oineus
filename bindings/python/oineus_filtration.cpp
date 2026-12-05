@@ -4,6 +4,20 @@
 #include <nanobind/stl/function.h>
 #include <nanobind/stl/unordered_map.h>
 
+// Docstrings of the raw-uid accessors, shared by every filtration binding
+static const char* const k_raw_uids_doc =
+    "Raw uid of every cell, in filtration (sorted_id) order, as a list of Python ints\n"
+    "(pairs of ints for product cells). A raw uid is the key this filtration uses\n"
+    "internally: fast to look up with sorted_ids_by_raw_uids, but meaningful only for this\n"
+    "filtration and filtrations with the same encoding and geometry, e.g. its\n"
+    "subfiltrations. For bit-packed and Freudenthal filtrations it differs from cell.uid,\n"
+    "which identifies a cell by its vertex set in every filtration.";
+static const char* const k_sorted_ids_by_raw_uids_doc =
+    "sorted_id of the cell with each raw uid (see raw_uids), as a list; -1 where this\n"
+    "filtration has no such cell. Raw uids taken from a filtration of another type, grid\n"
+    "shape or max_dim may silently match unrelated cells. A value that cannot be a raw uid\n"
+    "of this encoding (e.g. negative, or too wide) raises TypeError or gives -1.";
+
 
 // True for the simplicial cell encodings (fat / Freudenthal anchor+type / bit-packed),
 // i.e. Simplex<Int, Enc>. Used to gate the simplex-vertex extractors (get_edges etc.),
@@ -313,6 +327,9 @@ void register_slim_filtration(nb::module_& m)
         .def("cell_by_uid", [](const Fil& fil, typename T::UidArg uid) {
                 return T::fatten(fil.get_cell_by_uid(T::to_slim_uid(fil.geometry(), uid)), fil.geometry());
             }, nb::arg("uid"))
+        .def("raw_uids", &Fil::raw_uids, k_raw_uids_doc)
+        .def("sorted_ids_by_raw_uids", &Fil::sorted_ids_by_raw_uids, nb::arg("uids"),
+             nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(), k_sorted_ids_by_raw_uids_doc)
         .def("boundary_matrix", &Fil::boundary_matrix, nb::arg("n_threads") = 1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
         .def("boundary_matrix_in_dimension", &Fil::boundary_matrix_in_dimension, nb::arg("dim"), nb::arg("n_threads") = 1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
         .def("coboundary_matrix", &Fil::coboundary_matrix, nb::arg("n_threads") = 1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>());
@@ -492,6 +509,9 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
             .def("value_by_uid", &Filtration::value_by_uid, nb::arg("uid"))
             .def("sorted_id_by_uid", &Filtration::get_sorted_id_by_uid, nb::arg("uid"))
             .def("cell_by_uid", &Filtration::get_cell_by_uid, nb::arg("uid"))
+            .def("raw_uids", &Filtration::raw_uids, k_raw_uids_doc)
+            .def("sorted_ids_by_raw_uids", &Filtration::sorted_ids_by_raw_uids, nb::arg("uids"),
+                 nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(), k_sorted_ids_by_raw_uids_doc)
             .def("boundary_matrix", &Filtration::boundary_matrix, nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
             .def("boundary_matrix_in_dimension", &Filtration::boundary_matrix_in_dimension, nb::arg("dim"), nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
             .def("coboundary_matrix", &Filtration::coboundary_matrix, nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
@@ -813,6 +833,9 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
             // the get_-prefixed forms above are kept for backward compatibility
             .def("id_by_sorted_id", &ProdFiltration::get_id_by_sorted_id, nb::arg("sorted_id"))
             .def("sorted_id_by_id", &ProdFiltration::get_sorted_id, nb::arg("id"))
+            .def("raw_uids", &ProdFiltration::raw_uids, k_raw_uids_doc)
+            .def("sorted_ids_by_raw_uids", &ProdFiltration::sorted_ids_by_raw_uids, nb::arg("uids"),
+                 nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(), k_sorted_ids_by_raw_uids_doc)
             .def("cell", &ProdFiltration::get_cell, nb::arg("i"))
             .def("sorting_permutation", &ProdFiltration::get_sorting_permutation)
             .def("inv_sorting_permutation", &ProdFiltration::get_inv_sorting_permutation)

@@ -838,6 +838,28 @@ namespace oineus {
             return sorted_id_by_uid_or_neg_(uid) >= 0;
         }
 
+        // Raw uid of every cell, in filtration order: the key of this filtration's uid index.
+        // It is internal to the encoding and geometry, so it identifies cells only within this
+        // filtration and filtrations sharing both (e.g. its subfiltrations).
+        std::vector<CellUid> raw_uids() const
+        {
+            std::vector<CellUid> result;
+            result.reserve(size());
+            for(const auto& cell : cells_)
+                result.push_back(cell.get_uid());
+            return result;
+        }
+
+        // sorted_id of the cell with each raw uid, or -1 if there is none
+        std::vector<Int> sorted_ids_by_raw_uids(const std::vector<CellUid>& uids) const
+        {
+            std::vector<Int> result;
+            result.reserve(uids.size());
+            for(const auto& uid : uids)
+                result.push_back(sorted_id_by_uid_or_neg_(uid));
+            return result;
+        }
+
         Real min_value() const
         {
             if (cells_.empty())

@@ -364,5 +364,54 @@ def test_filtration_facade_reflexive_subclass_and_generator_input():
     assert isinstance(fil_gen, oin.Filtration)
 
 
+def test_raw_uids_every_encoding():
+    import numpy as np
+    rng = np.random.default_rng(0)
+    pts = rng.random((12, 2))
+    fils = {
+        "fat": oin.vr_filtration(pts, max_dim=2, max_diameter=0.5, packed=False),
+        "packed64": oin.vr_filtration(pts, max_dim=2, max_diameter=0.5),
+        # 100 points need 7 bits, and 10 fields of 7 bits do not fit 64
+        "packed128": oin.vr_filtration(rng.random((100, 2)), max_dim=9, max_diameter=0.1),
+        "freudenthal": oin.freudenthal_filtration(rng.random((4, 5))),
+        "cube": oin.cube_filtration(rng.random((4, 5))),
+    }
+    assert type(fils["packed128"]).__name__ == "_PackedSimplexFiltration_128"
+    for name, fil in fils.items():
+        raw = fil.raw_uids()
+        assert isinstance(raw, list) and len(raw) == fil.size(), name
+        assert all(isinstance(u, int) for u in raw), name
+        assert fil.sorted_ids_by_raw_uids(raw) == list(range(fil.size())), name
+        assert fil.sorted_ids_by_raw_uids([max(raw) + 1]) == [-1], name
+        if name in ("fat", "cube"):
+            assert raw == [c.uid for c in fil.cells()], name      # raw == portable here
+    # bit-packed raw uids are the packed words, not the portable combinatorial uids
+    packed = fils["packed64"]
+    assert packed.raw_uids() != [c.uid for c in packed.cells()]
+    # a subfiltration keeps the encoding, so raw uids carry over
+    sub = packed.without_cells([packed.size() - 1])
+    assert packed.sorted_ids_by_raw_uids(sub.raw_uids()) == list(range(sub.size()))
+
+    # product cells: a raw uid is the pair of the factors' uids
+    prod = oin.multiply_filtration(fils["fat"], oin.CombinatorialSimplex(100, [100]))
+    raw = prod.raw_uids()
+    assert all(isinstance(u, tuple) and len(u) == 2 for u in raw)
+    assert prod.sorted_ids_by_raw_uids(raw) == list(range(prod.size()))
+
+    # grid encodings index uids by a flat array: a uid inside its range can still be absent
+    cube = fils["cube"]
+    raw = cube.raw_uids()
+    top = [i for i, c in enumerate(cube.cells()) if c.dim == cube.max_dim]
+    victim = min(top, key=lambda i: raw[i])                   # a top cell, not the largest uid
+    sub = cube.without_cells([victim])
+    assert max(sub.raw_uids()) > raw[victim]                  # inside sub's index range
+    assert sub.sorted_ids_by_raw_uids([raw[victim]]) == [-1]
+    assert cube.sorted_ids_by_raw_uids([-1]) == [-1]
+
+    # the float32 backend has the same API
+    f32 = oin.vr_filtration(pts.astype(np.float32), max_dim=2, max_diameter=0.5)
+    assert f32.sorted_ids_by_raw_uids(f32.raw_uids()) == list(range(f32.size()))
+
+
 if __name__ == "__main__":
     test_prod_filtration_api()

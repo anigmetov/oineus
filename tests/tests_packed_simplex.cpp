@@ -361,3 +361,46 @@ TEST_CASE("E.4 SFINAE gate: Fat-only methods absent on geometry-bearing encoding
     CHECK_FALSE(has_join<PackedCell>::value);
     CHECK_FALSE(has_join<FrCell2>::value);
 }
+
+TEST_CASE("cross-filtration matching and raw uids: packed filtrations of different widths")
+{
+    constexpr std::size_t D = 2;
+    const std::vector<oineus::Point<Real, D>> points = {
+        {0, 0}, {1, 0}, {0, 1}, {1, 1}, {2, 0}, {0, 2},
+    };
+    const dim_type max_dim = 2;
+    auto master = oineus::get_vr_filtration<Int, Real, D>(points, max_dim,
+            std::numeric_limits<Real>::max(), /*n_threads=*/1);
+    const size_t n = master.size();
+
+    // the same cells, in the same order, packed with the minimal and the filled width
+    using PackedFiltration = oineus::Filtration<PackedCell, Real>;
+    auto packed_with = [&](int bits) {
+        typename PackedFiltration::CellVector cells;
+        for (size_t c = 0; c < n; ++c) {
+            const auto& mc = master.cells()[c];
+            std::vector<Int> vids(mc.get_cell().get_vertices().begin(), mc.get_cell().get_vertices().end());
+            cells.emplace_back(PackedCell(Packed(vids, bits)), mc.get_value());
+        }
+        PackedFiltration fil(oineus::presorted, std::move(cells), /*negate=*/false);
+        fil.set_geometry(PackedGeom{bits});
+        return fil;
+    };
+    auto narrow = packed_with(oineus::packed_vertex_bits(points.size()));
+    auto filled = packed_with(oineus::filled_vertex_bits<Word>(points.size(), max_dim));
+    REQUIRE(narrow.geometry() != filled.geometry());
+
+    std::vector<Int> identity(n);
+    for (size_t i = 0; i < n; ++i)
+        identity[i] = static_cast<Int>(i);
+
+    // raw uids round-trip within a filtration, and an absent uid gives -1
+    REQUIRE(filled.sorted_ids_by_raw_uids(filled.raw_uids()) == identity);
+    REQUIRE(master.sorted_ids_by_raw_uids(master.raw_uids()) == identity);
+    REQUIRE(filled.sorted_ids_by_raw_uids({Word(1) << 63}) == std::vector<Int>{-1});
+
+    // matching across widths decodes and re-encodes, in both directions and in parallel
+    REQUIRE(oineus::map_sorted_ids(narrow, filled) == identity);
+    REQUIRE(oineus::map_sorted_ids(filled, narrow, {}, /*n_threads=*/3) == identity);
+    REQUIRE(oineus::map_sorted_ids(master, master) == identity);
+}
