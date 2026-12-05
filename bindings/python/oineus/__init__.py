@@ -1730,6 +1730,10 @@ def compute_relative_diagrams(fil, rel, include_inf_points=True, vertex_map=None
 def get_induced_matching(included_filtration, containing_filtration, dim=-1, n_threads=1):
     """Induced matching between the diagrams of two filtrations on the same complex.
 
+    Every cell must enter the containing filtration no later than the included one: its
+    value there is <= its value in the included one (>= for superlevel); otherwise
+    RuntimeError.
+
     dim < 0 (the default) matches across all homology dimensions. A containing filtration
     of another simplicial cell type is copied into the included one's (with an
     EncodingConversionWarning)."""

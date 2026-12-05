@@ -4,7 +4,11 @@
 #include <map>
 #include <unordered_map>
 #include <iterator>
+#include <limits>
 #include <ostream>
+#include <sstream>
+#include <stdexcept>
+#include <tuple>
 
 #include <algorithm>
 
@@ -42,10 +46,22 @@ public:
         // both filtrations are on the same complex: find each codomain cell in the domain
         // once (by vertex set, so the two may use different encodings of the same cells)
         codomain_to_domain_ = map_sorted_ids(fil_codomain_, fil_domain_, {}, n_threads_);
-        for(size_t i = 0; i < codomain_to_domain_.size(); ++i)
+        for(size_t i = 0; i < codomain_to_domain_.size(); ++i) {
             if (codomain_to_domain_[i] < 0)
                 throw std::runtime_error("induced matching: the two filtrations must be filtrations of the same complex, but "
                         + describe_cell(fil_codomain_, i) + " of the containing filtration is not in the included one");
+            // the included complex at every threshold is a subcomplex of the containing one
+            Real f = fil_domain_.value_by_sorted_id(codomain_to_domain_[i]);
+            Real g = fil_codomain_.value_by_sorted_id(i);
+            if (fil_domain_.negate() ? g < f : g > f) {
+                std::stringstream ss;
+                ss.precision(std::numeric_limits<Real>::max_digits10);
+                ss << "induced matching: every cell must enter the containing filtration no later than the included one, but "
+                   << describe_cell(fil_codomain_, i) << " of the containing filtration has value " << g
+                   << " there and " << f << " in the included one";
+                throw std::runtime_error(ss.str());
+            }
+        }
     }
 
     void check_sizes()
@@ -281,6 +297,21 @@ auto get_induced_matching(const Filtration<Cell, Real>& fil_domain, const Filtra
     auto domain_diagrams = dcmp_dom.diagram(fil_domain, include_infinite_points);
     auto codomain_diagrams = dcmp_cod.diagram(fil_codomain, include_infinite_points);
 
+    // a enters before b in filtration order
+    const bool negate = fil_domain.negate();
+    auto before = [negate](Real a, Real b) { return negate ? a > b : a < b; };
+    // cell indices break only exact endpoint ties
+    auto latest_death_first = [&](const Bar& a, const Bar& b) {
+        if (a.death != b.death)
+            return before(b.death, a.death);
+        return std::tie(a.birth_index, a.death_index) < std::tie(b.birth_index, b.death_index);
+    };
+    auto earliest_birth_first = [&](const Bar& a, const Bar& b) {
+        if (a.birth != b.birth)
+            return before(a.birth, b.birth);
+        return std::tie(a.birth_index, a.death_index) < std::tie(b.birth_index, b.death_index);
+    };
+
     for(dim_type d = 0 ; d <= fil_domain.max_dim(); ++d) {
 
         if (result_dim != static_cast<dim_type>(-1) and result_dim != d) {
@@ -302,10 +333,12 @@ auto get_induced_matching(const Filtration<Cell, Real>& fil_domain, const Filtra
             death_to_cod_bars[p_codomain.death].push_back(p_codomain);
         }
 
-        for(auto& [key, bars] : birth_to_image_bars) { std::sort(bars.begin(), bars.end(), std::greater<Bar>()); }
-        for(auto& [key, bars] : death_to_image_bars) { std::sort(bars.begin(), bars.end(), std::greater<Bar>()); }
-        for(auto& [key, bars] : birth_to_dom_bars) { std::sort(bars.begin(), bars.end(), std::greater<Bar>()); }
-        for(auto& [key, bars] : death_to_cod_bars) { std::sort(bars.begin(), bars.end(), std::greater<Bar>()); }
+        // Longest first within each group. Compare the endpoints that differ, not the lengths:
+        // two different births can give lengths that round to the same Real.
+        for(auto& [key, bars] : birth_to_image_bars) { std::sort(bars.begin(), bars.end(), latest_death_first); }
+        for(auto& [key, bars] : death_to_image_bars) { std::sort(bars.begin(), bars.end(), earliest_birth_first); }
+        for(auto& [key, bars] : birth_to_dom_bars) { std::sort(bars.begin(), bars.end(), latest_death_first); }
+        for(auto& [key, bars] : death_to_cod_bars) { std::sort(bars.begin(), bars.end(), earliest_birth_first); }
 
         MatchingInDimension domain_to_image, image_to_codomain;
 

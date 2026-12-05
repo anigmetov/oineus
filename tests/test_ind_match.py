@@ -247,6 +247,41 @@ def test_ind_match_several_essential_bars():
                                         ((9.0, math.inf), (5.0, math.inf)): 1})
 
 
+# Two bars of one group (same death, or same birth) whose lengths round to the same double:
+# 2 - 0.3 == 2 - (0.1 + 0.2) and 0.3 + 3 == (0.1 + 0.2) + 3. The longer bar must come first.
+# Sorting by length broke the tie by birth, then death, both descending: wrong for "same
+# death" in sublevel and for "same birth" in superlevel, right in the other orientation.
+_ROUNDING_CELLS = [(0,), (1,), (2,), (0, 1), (0, 2)]
+_ROUNDING_CASES = {
+    # codomain bars [0.3, 2) and [0.1 + 0.2, 2): the image bar [0.3, 2) maps to the first
+    "same death": ([0, 0.3, 5, 2, 5], [0, 0.3, 0.1 + 0.2, 2, 2], ((0.3, 2.0), (0.3, 2.0))),
+    # domain bars [-3, 0.3) and [-3, 0.1 + 0.2): the longer maps to the image bar [-3, 0.3)
+    "same birth": ([-10, -3, -3, 0.3, 0.1 + 0.2], [-10, -3, -3, 0.3, 0.1], ((-3.0, 0.1 + 0.2), (-3.0, 0.3))),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_ROUNDING_CASES))
+@pytest.mark.parametrize("negate", [False, True])
+def test_ind_match_lengths_that_round_equal(case, negate):
+    f, g, pair = _ROUNDING_CASES[case]
+    sign = -1.0 if negate else 1.0
+    m = _matching(oin.get_induced_matching(_fil(_ROUNDING_CELLS, [sign * x for x in f], negate),
+                                           _fil(_ROUNDING_CELLS, [sign * x for x in g], negate)), sign)
+    assert m[0][pair] == 1
+    assert m == _expected_matching(_ROUNDING_CELLS, f, g)
+
+
+@pytest.mark.parametrize("negate", [False, True])
+def test_ind_match_rejects_a_containing_filtration_that_enters_later(negate):
+    # g(0) > f(0); the two orders differ, so comparing cells at equal sorted_ids would pass
+    cells = [(0,), (1,), (2,)]
+    sign = -1.0 if negate else 1.0
+    f, g = [0, 1, 2], [1.5, 0, 0]
+    with pytest.raises(RuntimeError, match="no later than the included one"):
+        oin.get_induced_matching(_fil(cells, [sign * x for x in f], negate),
+                                 _fil(cells, [sign * x for x in g], negate))
+
+
 def test_ind_match_identity_matches_every_bar():
     rng = np.random.default_rng(1)
     pts = rng.random((12, 2))
