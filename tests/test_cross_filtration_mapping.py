@@ -10,6 +10,8 @@ that change, which _with_bits reproduces. These
 tests check that the packed results equal the fat ones, the vertex_map relabelling, the
 grid cases, and the error messages.
 """
+import itertools
+
 import numpy as np
 import pytest
 
@@ -591,6 +593,29 @@ def test_packed_cells_beyond_the_fat_uid():
     # a fat filtration of the same cells cannot be built
     with pytest.raises(RuntimeError, match="cannot encode"):
         oin.Filtration(K.cells())
+    # the packed boundary of every cell above the fat limit is the set of its facets
+    first = sum(K.size_in_dimension(d) for d in range(13))
+    sorted_id = {tuple(K.cell(i).vertices): i for i in range(first, K.size())}
+    bdry = K.boundary_matrix()
+    for i in range(first + K.size_in_dimension(13), K.size()):
+        vs = tuple(K.cell(i).vertices)
+        assert sorted(bdry[i]) == sorted(sorted_id[f] for f in itertools.combinations(vs, len(vs) - 1))
+
+
+@pytest.mark.parametrize("dualize", [False, True])
+def test_packed_reduction_beyond_the_fat_uid(dualize):
+    # the full simplex on 17 points at one distance, up to dimension 16, where no cell above
+    # dimension 13 has a fat uid: exact diagrams, 16 finite H0 bars [0, 1) and one essential
+    K = oin.vr_filtration(1.0 - np.eye(17), from_pwdists=True, max_dim=16, max_diameter=10.0)
+    assert "Packed" in type(K).__name__ and K.size() == 2 ** 17 - 1
+    dcmp = oin.Decomposition(K, dualize)
+    dcmp.reduce(oin.ReductionParams())
+    dgm = dcmp.diagram(K, include_inf_points=True)
+    h0 = dgm.in_dimension(0)
+    assert len(h0) == 17 and np.isinf(h0[:, 1]).sum() == 1
+    assert np.all(h0[:, 0] == 0.0) and np.all(h0[np.isfinite(h0[:, 1]), 1] == 1.0)
+    for d in range(1, 17):
+        assert len(dgm.in_dimension(d)) == 0, d
 
 
 def test_uncombinable_cell_types():

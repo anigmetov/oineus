@@ -16,13 +16,14 @@ static const char* const k_induced_subfiltration_doc =
     "Subfiltration induced by a vertex set: the cells all of whose vertices v have\n"
     "vertex_mask[v] true, keeping this filtration's order, values and encoding, so it pairs\n"
     "with this filtration directly, e.g. as L in kernel/image/cokernel persistence.\n"
-    "vertex_mask is a 1-D numpy bool array or a list of Python bools with one entry per\n"
-    "vertex id: the point index for point-cloud filtrations, the C-order linear index of\n"
-    "the grid vertex for Freudenthal and cubical filtrations (for cubes, of the grid of\n"
-    "cube corners). For Vietoris-Rips with a common threshold the result is the VR\n"
-    "filtration of the masked points (in this vertex numbering); it is NOT the alpha\n"
-    "filtration of the masked points, which depends on all of them. Simplicial and cubical\n"
-    "filtrations.";
+    "vertex_mask is a 1-D numpy bool array or a list of Python bools, indexed by vertex id\n"
+    "(for point-cloud filtrations the point index, i.e. the row of the input, unless\n"
+    "cech_filtration(..., vertex_ids=...) gave other ids; for Freudenthal and cubical\n"
+    "filtrations the C-order linear index of the grid vertex, for cubes of the grid of cube\n"
+    "corners), with an entry for every id up to the largest. For Vietoris-Rips with a common\n"
+    "threshold the result is the VR filtration of the masked points (in this vertex\n"
+    "numbering); it is NOT the alpha filtration of the masked points, which depends on all\n"
+    "of them. Simplicial and cubical filtrations.";
 
 // induced_subfiltration with the vertex mask given as a numpy bool array of any stride (the
 // std::vector<bool> overload takes lists)

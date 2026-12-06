@@ -54,8 +54,8 @@ def test_filtrations():
 
 
 # Filtration pickles in the earlier layout, which also stored the uid index (written by commit
-# 9d2ce0b; the released wheels 0.9.32 and 0.9.38 write the same layout). They still load; the
-# index is rebuilt from the cells.
+# 9d2ce0b; releases 0.9.32 to 0.9.39 write the same layout). They still load; the index is
+# rebuilt from the cells.
 _OLD_PICKLES = {
     "fat": (
         "eNprYJm6kYkBDHr48jPzUkuL9eIh9JQe7ni3zJySosSSzPy8KZOnaDZO0eiMnaKRwdDDHpyZW5CTWgERdbffORME"
