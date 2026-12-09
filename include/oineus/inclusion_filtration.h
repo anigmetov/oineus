@@ -275,16 +275,17 @@ auto get_induced_matching(const Filtration<Cell, Real>& fil_domain, const Filtra
 
     bool dualize = false;
 
-    Decomposition dcmp_dom(fil_domain, dualize);
-    Decomposition dcmp_cod(fil_codomain, dualize);
-
     ReductionParams params;
     params.n_threads = n_threads;
     params.use_clearing = true;
     params.compute_v = params.compute_u = false;
 
+    // Pass n_threads to dcmp_dom so boundary construction honors the caller's thread count;
+    // dcmp_dom retains R (get_image_diagram queries dcmp_dom.is_positive), whereas dcmp_cod
+    // only extracts its diagram (reads _pivots), so it can use the pivots-only fused reduction.
+    Decomposition dcmp_dom(fil_domain, dualize, n_threads);
     dcmp_dom.reduce(params);
-    dcmp_cod.reduce(params);
+    Decomposition dcmp_cod = Decomposition::reduce_from_filtration_fused(fil_codomain, params, dualize);
 
     Decomposition dcmp_image(ifil.boundary_matrix_full(), fil_domain.size());
     params.use_clearing = false;

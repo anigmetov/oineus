@@ -172,8 +172,13 @@ struct BitPacked {
     // the neighbouring field and alias a different cell (pack({32}) == pack({0, 1}) at 5 bits).
     static std::optional<Word> try_encode(const std::vector<Int>& sorted_vertices, const Geometry& g)
     {
+        if (g.bits <= 0 or static_cast<size_t>(g.bits) >= 8 * sizeof(Int))
+            return std::nullopt;
         if (sorted_vertices.empty()
                 or sorted_vertices.size() * static_cast<size_t>(g.bits) > 8 * sizeof(Word))
+            return std::nullopt;
+        if (std::adjacent_find(sorted_vertices.begin(), sorted_vertices.end(), std::greater_equal<Int>())
+                != sorted_vertices.end())
             return std::nullopt;
         const bool field_holds_any_int = static_cast<size_t>(g.bits) >= 8 * sizeof(Int) - 1;
         for (Int v : sorted_vertices)

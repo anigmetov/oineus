@@ -1569,27 +1569,39 @@ def is_reduced(a):
             lowest_ones.append(np.max(np.where(a[:, col_idx] % 2 == 1)))
     return len(lowest_ones) == len(set(lowest_ones))
 
-_SLIM_SIMPLEX_FIL_TYPES = tuple(
+_SLIM_FREUDENTHAL_FIL_TYPES = tuple(
     f for s in REAL_MODULES.values() for f in (
         s._FreudenthalFiltration_1D, s._FreudenthalFiltration_2D,
         s._FreudenthalFiltration_3D, s._FreudenthalFiltration_4D,
+    ))
+
+_SLIM_SIMPLEX_FIL_TYPES = _SLIM_FREUDENTHAL_FIL_TYPES + tuple(
+    f for s in REAL_MODULES.values() for f in (
         s._PackedSimplexFiltration_64, s._PackedSimplexFiltration_128,
     ))
+
+
+def _check_freudenthal_grids_match(fil_a, fil_b, what):
+    if isinstance(fil_a, _SLIM_FREUDENTHAL_FIL_TYPES) and isinstance(fil_b, _SLIM_FREUDENTHAL_FIL_TYPES):
+        if fil_a.domain != fil_b.domain:
+            raise RuntimeError(
+                f"{what}: cannot match the cells of two filtrations built on different grids: "
+                "their vertex ids are positions in different grids")
 
 
 def _to_fat_simplex_filtration(fil):
     """Materialize a slim/packed simplicial filtration into a fat _Filtration.
 
     mapping_cylinder / multiply_filtration build fat ProductCell<Simplex, Simplex>
-    filtrations, so they need fat Simplex factors. A slim Freudenthal / bit-packed
-    filtration materializes fat Simplex cells on access, so rebuild a fat _Filtration
-    from them. Fat Simplex / product filtrations pass through unchanged; cube (and
-    anything else) is returned as-is so the C++ overload rejects it as before.
+    filtrations, so they need fat Simplex factors. Uses C++ convert_filtration so
+    order, ids, values, kind, is_subfiltration and missing dimensions are preserved
+    without materializing intermediate Python Simplex objects. Fat Simplex / product
+    filtrations pass through unchanged; cube (and anything else) is returned as-is
+    so the C++ overload rejects it as before.
     """
     if isinstance(fil, _SLIM_SIMPLEX_FIL_TYPES):
-        # fil.cells() materializes fat Simplex cells in fil's own (float32/float64)
-        # submodule, so build the fat _Filtration from the matching backend
-        return module_of_oineus_obj(fil)._Filtration(fil.cells(), fil.negate)
+        sub = module_of_oineus_obj(fil)
+        return sub._convert_filtration(fil, sub._Filtration([]))
     return fil
 
 
@@ -1608,6 +1620,7 @@ def mapping_cylinder(fil_domain, fil_codomain, v_domain, v_codomain,
     combinatorial uids, so uid-keyed lookups against the original filtrations
     still resolve.
     """
+    _check_freudenthal_grids_match(fil_domain, fil_codomain, "mapping_cylinder")
     fil_domain = _to_fat_simplex_filtration(fil_domain)
     fil_codomain = _to_fat_simplex_filtration(fil_codomain)
     # Accept either valued (oin.Simplex / SimplexValue) or bare (CombinatorialSimplex)
@@ -2444,7 +2457,9 @@ def compute_kernel_image_cokernel_reduction(K, L, params=None, reduction_params=
     """Kernel, image and cokernel persistence of the inclusion L -> K.
 
     L must be a subcomplex of K whose values are K's values restricted to L
-    (checked only if params.check_shared_values is set). Cells of L are found in
+    (checked up to floating-point tolerance by default via
+    params.check_shared_values; the reduction syncs its private copy of L to
+    K's exact values). Cells of L are found in
     K by their vertex sets, so L may encode its cells differently from K: a
     different bit-packing width is handled directly; an L of another simplicial
     cell type (fat vs bit-packed, 64- vs 128-bit words, fat vs Freudenthal) is

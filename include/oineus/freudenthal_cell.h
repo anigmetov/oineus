@@ -105,6 +105,32 @@ namespace oineus {
         }
         bool operator!=(const FrGeometry& o) const { return not(*this == o); }
 
+        // Number of simplices of dimension <= max_dim in a complete Freudenthal triangulation of this grid
+        size_t total_simplices(dim_type max_dim) const
+        {
+            const auto dims = domain.shape();
+            size_t total = 0;
+            for (size_t t = 0; t < type_disps.size(); ++t) {
+                if (static_cast<dim_type>(type_dim[t]) > max_dim)
+                    continue;
+                Point max_disp {};
+                for (const auto& p : type_disps[t])
+                    for (unsigned axis = 0; axis < D; ++axis)
+                        max_disp[axis] = std::max(max_disp[axis], p[axis]);
+                size_t count = 1;
+                for (unsigned axis = 0; axis < D; ++axis) {
+                    const Int ext = dims[axis] - max_disp[axis];
+                    if (ext <= 0) {
+                        count = 0;
+                        break;
+                    }
+                    count *= static_cast<size_t>(ext);
+                }
+                total += count;
+            }
+            return total;
+        }
+
         // (anchor_id, type) <-> uid helpers
         Int make_uid(Int anchor_id, int type) const { return (anchor_id << type_bits) | static_cast<Int>(type); }
         Int anchor_of(Int uid) const { return uid >> type_bits; }

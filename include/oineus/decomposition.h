@@ -1106,7 +1106,7 @@ namespace oineus {
             }
             return r_only and not dualize
                     and fil.kind() == FiltrationKind::Cubical
-                    and not fil.is_subfiltration();
+                    and fil.has_complete_grid_geometry();
         }
 
         // True-fused reduction: build the parallel working-column array DIRECTLY
@@ -1168,7 +1168,7 @@ namespace oineus {
                             and params.advanced.dims_to_restore_elz.empty()
                             and (fil.kind() == FiltrationKind::Cubical
                                     or fil.kind() == FiltrationKind::Freudenthal)
-                            and not fil.is_subfiltration();
+                            and fil.has_complete_grid_geometry();
                     if (apparent_active) {
                         used_apparent = true;
                         dcmp.apparent_ = std::make_unique<ApparentMatching<Int>>();
@@ -1237,7 +1237,7 @@ namespace oineus {
                     const bool apparent_active = apparent_requested_(params, fil, dualize, /*r_only=*/true)
                             and (fil.kind() == FiltrationKind::Cubical
                                     or fil.kind() == FiltrationKind::Freudenthal)
-                            and not fil.is_subfiltration();
+                            and fil.has_complete_grid_geometry();
                     if (apparent_active) {
                         used_apparent = true;
                         dcmp.apparent_ = std::make_unique<ApparentMatching<Int>>();

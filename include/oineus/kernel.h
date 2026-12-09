@@ -35,8 +35,8 @@ struct KICRParams {
     ReductionParams params_ker;
     ReductionParams params_im;
     ReductionParams params_cok;
-    // check that K and L assign equal values to every shared cell (KICR assumes g = f|L)
-    bool check_shared_values {false};
+    // check that K and L assign equal values (up to floating-point tolerance) to every shared cell
+    bool check_shared_values {true};
     // validate vertex_map up front: injective, and every entry is a vertex of K
     bool check_vertex_map {false};
 };
@@ -335,6 +335,16 @@ public:
         std::vector<Int> L_in_K = map_sorted_ids(fil_L_, fil_K_, vertex_map, params_.n_threads);
         CALI_MARK_END("sorted_L_to_sorted_K");
 
+        auto shared_values_agree = [](Real a, Real b) {
+            if (a == b)
+                return true;
+            if (not std::isfinite(a) or not std::isfinite(b))
+                return false;
+            constexpr Real rtol = sizeof(Real) <= 4 ? Real(1e-5) : Real(1e-11);
+            constexpr Real atol = sizeof(Real) <= 4 ? Real(1e-6) : Real(1e-12);
+            return std::abs(a - b) <= atol + rtol * std::max(std::abs(a), std::abs(b));
+        };
+
         for(size_t i = 0 ; i < fil_L_.size() ; i++) {
             if (L_in_K[i] < 0)
                 throw std::runtime_error("Ker-Im-Cok: L is not a subcomplex of K: " + describe_cell(fil_L_, i)
@@ -350,22 +360,27 @@ public:
             if (sorted_K_to_sorted_L_[k] != k_invalid_index)
                 throw std::invalid_argument("Ker-Im-Cok: two cells of L map to the same cell of K; vertex_map is not injective");
             sorted_K_to_sorted_L_[k] = i;
-            if (params_.check_shared_values and fil_K_.get_cell_value(k) != fil_L_.get_cell_value(i)) {
+            const Real val_K = fil_K_.get_cell_value(k);
+            const Real val_L = fil_L_.get_cell_value(i);
+            if (params_.check_shared_values and not shared_values_agree(val_K, val_L)) {
                 std::stringstream ss;
                 ss.precision(std::numeric_limits<Real>::max_digits10);
                 ss << "Ker-Im-Cok: K and L assign different values to " << describe_cell(fil_L_, i) << " of L ("
-                   << fil_K_.get_cell_value(k) << " in K, " << fil_L_.get_cell_value(i)
+                   << val_K << " in K, " << val_L
                    << " in L); L's values must be K's values restricted to L";
                 throw std::runtime_error(ss.str());
             }
+            // Sync L's private copy to K's exact value so last-ulp noise never desynchronizes
+            // domain diagrams from image/kernel/cokernel diagrams or breaks monotonicity on re-sort.
+            fil_L_.cells()[i].set_value(val_K);
         }
 
         // The algorithm needs L's order to be K's order restricted to L, ties included: it
         // combines L's reduction (in L's order) with K's (where L's cells sit in K's order).
-        // Independently built filtrations agree, but a vertex_map that permutes vertices (or a
-        // hand-built L) can order tied cells differently, which silently gives wrong
-        // diagrams. fil_L_ is our own copy, so re-sort it into K's order. That order is a
-        // valid filtration of L as long as L's values are K's restricted to L.
+        // Independently built filtrations agree, but a vertex_map that permutes vertices, last-ulp
+        // noise, or a hand-built L can order tied cells differently, which silently gives wrong
+        // diagrams. fil_L_ is our own copy and now carries K's exact values, so putting it in K's
+        // order always yields a valid filtration order of L.
         if (std::adjacent_find(L_in_K.begin(), L_in_K.end(), std::greater_equal<Int>()) != L_in_K.end()) {
             std::vector<size_t> new_to_old(fil_L_.size());
             std::iota(new_to_old.begin(), new_to_old.end(), 0);
@@ -377,14 +392,6 @@ public:
             for(size_t s = 0; s < new_to_old.size(); ++s)
                 sorted_L_in_K[s] = L_in_K[new_to_old[s]];
             L_in_K = std::move(sorted_L_in_K);
-            // K's order restricted to L is a filtration order of L only if L's values are K's;
-            // otherwise the re-sorted copy is out of value order and L's diagrams would be wrong
-            for(size_t s = 1; s < fil_L_.size(); ++s)
-                if (fil_L_.cells()[s].dim() == fil_L_.cells()[s - 1].dim()
-                        and fil_L_.cmp(fil_L_.get_cell_value(s), fil_L_.get_cell_value(s - 1)))
-                    throw std::runtime_error("Ker-Im-Cok: L orders its cells differently from K, and L's values are not "
-                            "K's values restricted to L (first seen at " + describe_cell(fil_L_, s)
-                            + " of L, sorted_id in L re-sorted into K's order)");
         }
 
         CALI_MARK_BEGIN("sorted_K_to_sorted_L");

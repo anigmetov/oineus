@@ -214,10 +214,17 @@ template<class Int, class Word, class Real>
 oin::CellWithValue<oin::Simplex<Int, oin::BitPacked<Int, Word>>, Real>
 slim_simplex_from_packed(const oin::CellWithValue<oin::Simplex<Int>, Real>& fat, const oin::PackedGeom& geom)
 {
-    // fat Simplex vertices are already ascending, so the BitPacked ctor packs directly
+    if (geom.bits <= 0 or static_cast<size_t>(geom.bits) >= 8 * sizeof(Int))
+        throw std::invalid_argument("PackedSimplexFiltration: invalid bit width " + std::to_string(geom.bits));
     const auto& vids = fat.get_cell().get_vertices();
+    std::vector<Int> sorted_vids(vids.begin(), vids.end());
+    auto uid = oin::BitPacked<Int, Word>::try_encode(sorted_vids, geom);
+    if (not uid)
+        throw std::runtime_error("PackedSimplexFiltration: cell vertices do not fit "
+                + std::to_string(geom.bits) + "-bit fields in a "
+                + std::to_string(8 * sizeof(Word)) + "-bit word");
     oin::Simplex<Int, oin::BitPacked<Int, Word>> slim_cell(
-            oin::BitPacked<Int, Word>(vids, geom.bits), fat.get_cell().get_id());
+            oin::BitPacked<Int, Word>(*uid, static_cast<dim_type>(sorted_vids.size() - 1)), fat.get_cell().get_id());
     oin::CellWithValue<oin::Simplex<Int, oin::BitPacked<Int, Word>>, Real> slim(slim_cell, fat.get_value());
     slim.set_sorted_id(fat.get_sorted_id());
     return slim;
@@ -282,6 +289,8 @@ Word packed_word_uid_from_comb_uid(const oin::PackedGeom& geom, unsigned __int12
     std::vector<Int> vids = oin::vertices_from_simplex_uid<Int>(comb_uid);
     const int field_bits = geom.bits;
     const int word_bits = static_cast<int>(8 * sizeof(Word));
+    if (field_bits <= 0 or static_cast<size_t>(field_bits) >= 8 * sizeof(Int))
+        throw std::out_of_range("Filtration: uid not present in filtration");
     // A foreign uid may decode to a simplex that does not FIT this filtration's packing:
     // too many vertices for the Word, or a vertex id wider than the field. BitPacked::pack
     // would then bit-spill (e.g. pack({32}) == pack({0,1}) at bits=5) and the Word could

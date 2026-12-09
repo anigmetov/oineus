@@ -320,7 +320,7 @@ void init_oineus_common(nb::module_& m)
                     nb::arg("params_ker")=ReductionParams(),
                     nb::arg("params_im")=ReductionParams(),
                     nb::arg("params_cok")=ReductionParams(),
-                    nb::arg("check_shared_values")=false,
+                    nb::arg("check_shared_values")=true,
                     nb::arg("check_vertex_map")=false)
             .def_rw("codomain", &KICRParams::codomain)
             .def_rw("kernel", &KICRParams::kernel)

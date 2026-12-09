@@ -30,8 +30,8 @@ def _make_simplex_filtration():
 
 
 def _make_prod_segment_inclusion_filtrations():
-    # One segment as a product cell complex:
-    # ([0]x[2]) -- ([1]x[2]), with L appearing later than K.
+    # One segment as a product cell complex ([0]x[2]) -- ([1]x[2]),
+    # with L consisting of the two endpoint vertices (shared values match K).
     s0 = oin.Simplex([0], 0.0)
     s1 = oin.Simplex([1], 0.0)
     s01 = oin.Simplex([0, 1], 0.0)
@@ -42,10 +42,9 @@ def _make_prod_segment_inclusion_filtrations():
     k_e01 = oin.ProdSimplex(s01, t2, 0.30)
     k = oin.Filtration([k_v0, k_v1, k_e01], negate=False, n_threads=1)
 
-    l_v0 = oin.ProdSimplex(s0, t2, 0.20)
-    l_v1 = oin.ProdSimplex(s1, t2, 0.25)
-    l_e01 = oin.ProdSimplex(s01, t2, 0.40)
-    l = oin.Filtration([l_v0, l_v1, l_e01], negate=False, n_threads=1)
+    l_v0 = oin.ProdSimplex(s0, t2, 0.00)
+    l_v1 = oin.ProdSimplex(s1, t2, 0.10)
+    l = oin.Filtration([l_v0, l_v1], negate=False, n_threads=1)
 
     return k, l
 

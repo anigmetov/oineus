@@ -89,10 +89,11 @@ namespace oineus {
         Filtration& operator=(Filtration&&) = default;
 
         // use move constructor to move cells
-        Filtration(CellVector&& _simplices, bool _negate, int n_threads = 1)
+        Filtration(CellVector&& _simplices, bool _negate, int n_threads = 1, bool _is_subfiltration = false)
                 :
                 negate_(_negate),
                 cells_(std::move(_simplices)),
+                is_subfiltration_(_is_subfiltration),
                 id_to_sorted_id_(cells_.size()),
                 sorted_id_to_id_(cells_.size())
         {
@@ -121,7 +122,14 @@ namespace oineus {
             CALI_CXX_MARK_FUNCTION;
 
             sort_and_set(n_threads);
-            set_dim_info();
+            if (is_subfiltration_ and not cells_.empty()) {
+                std::set<dim_type> dims;
+                for (const auto& cell : cells_)
+                    dims.insert(cell.dim());
+                set_dim_info(cells_.back().dim(), dims);
+            } else {
+                set_dim_info();
+            }
 
             assert(std::all_of(cells_.begin(), cells_.end(),
                     [](const Cell& sigma) { return sigma.is_valid_filtration_simplex(); }));
@@ -148,20 +156,23 @@ namespace oineus {
         void reset_ids_to_sorted_ids()
         {
             CALI_CXX_MARK_FUNCTION;
-            for(auto& sigma : cells_) {
-                sigma.set_id(sigma.get_sorted_id());
-            }
-            for(size_t i = 0; i < id_to_sorted_id_.size(); ++i) {
-                id_to_sorted_id_[i] = i;
-                sorted_id_to_id_[i] = i;
+            const size_t n = cells_.size();
+            id_to_sorted_id_.resize(n);
+            sorted_id_to_id_.resize(n);
+            for(size_t i = 0; i < n; ++i) {
+                cells_[i].set_id(static_cast<Int>(i));
+                cells_[i].set_sorted_id(static_cast<Int>(i));
+                id_to_sorted_id_[i] = static_cast<Int>(i);
+                sorted_id_to_id_[i] = static_cast<Int>(i);
             }
         }
 
         // copy cells
-        Filtration(const CellVector& cells, bool _negate, int n_threads = 1)
+        Filtration(const CellVector& cells, bool _negate, int n_threads = 1, bool _is_subfiltration = false)
                 :
                 negate_(_negate),
                 cells_(cells),
+                is_subfiltration_(_is_subfiltration),
                 id_to_sorted_id_(cells.size()),
                 sorted_id_to_id_(cells.size())
         {
@@ -348,7 +359,7 @@ namespace oineus {
             taskflow.for_each_index((size_t)0, size(), (size_t)1,
                     [this, missing_ok, &result](size_t col_idx) {
                         // skip 0-dim simplices
-                        if (col_idx <= static_cast<size_t>(dim_last(0)))
+                        if (static_cast<Int>(col_idx) <= dim_last(0))
                             return;
                         emit_boundary_col_(cells_[col_idx], missing_ok, result[col_idx]);
                     });
@@ -566,7 +577,7 @@ namespace oineus {
                     [this, missing_ok, &result](size_t col_idx) {
                         auto* col = new SparseColumn<Int>();
                         // boundary of a vertex is empty; only positive dim needs work
-                        if (col_idx > static_cast<size_t>(dim_last(0)))
+                        if (static_cast<Int>(col_idx) > dim_last(0))
                             emit_boundary_col_(cells_[col_idx], missing_ok, *col);
                         result[col_idx].store(col, std::memory_order_relaxed);
                     });
@@ -589,7 +600,7 @@ namespace oineus {
             taskflow.for_each_index((size_t)0, size(), (size_t)1,
                     [this, missing_ok, &result](size_t col_idx) {
                         SparseColumn<Int> col;
-                        if (col_idx > static_cast<size_t>(dim_last(0)))
+                        if (static_cast<Int>(col_idx) > dim_last(0))
                             emit_boundary_col_(cells_[col_idx], missing_ok, col);
                         SparseColumn<Int> v_column = {static_cast<Int>(col_idx)};
                         result[col_idx].store(
@@ -623,7 +634,7 @@ namespace oineus {
                             return;
                         }
                         SparseColumn<Int> col;
-                        if (col_idx > static_cast<size_t>(dim_last(0)))
+                        if (static_cast<Int>(col_idx) > dim_last(0))
                             emit_boundary_col_(cells_[col_idx], missing_ok, col);
                         SparseColumn<Int> v_column = {static_cast<Int>(col_idx)};
                         result[col_idx].store(
@@ -659,7 +670,7 @@ namespace oineus {
                             return;
                         }
                         auto* col = new SparseColumn<Int>();
-                        if (col_idx > static_cast<size_t>(dim_last(0)))
+                        if (static_cast<Int>(col_idx) > dim_last(0))
                             emit_boundary_col_(cells_[col_idx], missing_ok, *col);
                         result[col_idx].store(col, std::memory_order_relaxed);
                     });
@@ -1025,8 +1036,23 @@ namespace oineus {
         }
 
         // return true, if it's a subfiltration (subset) of a true filtration
-        // if so, the
         bool is_subfiltration() const { return is_subfiltration_; }
+
+        // True iff this filtration holds the complete grid complex of its geometry up to max_dim().
+        // Apparent-pair detection enumerates cofacets from geometry_ and requires every cofacet of
+        // dimension <= max_dim() to be present, which fails on crops converted into a larger grid
+        // or combined via min_filtration even when is_subfiltration_ is false.
+        bool has_complete_grid_geometry() const
+        {
+            if (is_subfiltration_ or size() == 0)
+                return false;
+            if constexpr (requires { geometry_.total_cubes(max_dim()); })
+                return size() == geometry_.total_cubes(max_dim());
+            else if constexpr (requires { geometry_.total_simplices(max_dim()); })
+                return size() == geometry_.total_simplices(max_dim());
+            else
+                return false;
+        }
 
         // SiRUP support: the subfiltration with the given cells (by sorted_id)
         // removed. The removed set should be coface-closed (use star_closure) so
@@ -1652,11 +1678,7 @@ namespace oineus {
         To result;
         result.negate_ = src.negate_;
         result.cells_ = std::move(cells);
-        // complete in its own geometry does not mean complete in geom (e.g. a crop of geom's
-        // grid). That matters to apparent pairs, which look up cofacets enumerated from the
-        // geometry and exist only for cells with a direct coboundary, so mark only those partial.
-        // The flag also lets boundaries skip absent facets; that is checked once below.
-        result.is_subfiltration_ = src.is_subfiltration_ or HasDirectCoboundary<CellTo>::value;
+        result.is_subfiltration_ = src.is_subfiltration_;
         result.kind_ = src.kind_;
         result.geometry_ = geom;
         result.id_to_sorted_id_ = src.id_to_sorted_id_;
@@ -1664,21 +1686,6 @@ namespace oineus {
         result.dim_first_ = src.dim_first_;
         result.dim_last_ = src.dim_last_;
         result.rebuild_uid_index_();
-        if (result.is_subfiltration_ and not src.is_subfiltration_) {
-            // the source claimed to be a complex: a missing facet must not be skipped silently
-            std::vector<Int> col;
-            for(size_t s = 0; s < result.size(); ++s) {
-                if (s % 4096 == 0 and oineus::interrupted())
-                    throw oineus::interrupted_exception{};
-                col.clear();
-                try {
-                    result.emit_boundary_col_(result.cells_[s], /*missing_ok=*/false, col);
-                } catch (const std::out_of_range&) {
-                    throw std::runtime_error("cannot convert " + describe_cell(src, s)
-                            + ": one of its facets is missing, so the filtration being converted is not a complex");
-                }
-            }
-        }
         return result;
     }
 
@@ -1706,8 +1713,9 @@ namespace oineus {
             }
         }
 
-        // retain ids from fil_1
-        Filtration<C, R> result(cells, fil_1.negate(), 1);
+        // retain ids from fil_1; preserve subfiltration status (missing facets / dimensions)
+        const bool is_sub = fil_1.is_subfiltration() or fil_2.is_subfiltration();
+        Filtration<C, R> result(std::move(cells), fil_1.negate(), 1, is_sub);
         result.set_geometry(fil_1.geometry());
         return result;
     }
@@ -1760,7 +1768,8 @@ namespace oineus {
             min_cells.back().set_value(negate ? -value : value);
         }
 
-        Filtration<C, R> new_fil(std::move(min_cells), negate);
+        const bool is_sub = fil_1.is_subfiltration() or fil_2.is_subfiltration();
+        Filtration<C, R> new_fil(std::move(min_cells), negate, 1, is_sub);
         new_fil.set_geometry(fil_1.geometry());
 
         // The Filtration ctor re-sorts the cells into (dim, value, id) order, which is NOT

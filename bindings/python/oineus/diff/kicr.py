@@ -214,9 +214,9 @@ def kicr_diagrams(K: DiffFiltration, L, *, kernel=True, image=True,
             K.under_fil.without_cells(...) or another subfiltration
             construction, or a DiffFiltration (only its underlying
             filtration is used). L must carry the same values as K on
-            shared cells (the CEHM setting g = f restricted to L); like
-            the non-diff API, this is not checked. Gradients flow to
-            K.values only.
+            shared cells (the CEHM setting g = f restricted to L), checked
+            up to floating-point tolerance like the non-diff API. Gradients
+            flow to K.values only.
         kernel, image, cokernel: which families to compute. At least one
             must be True; accessing a disabled family on the result
             raises AttributeError.

@@ -478,6 +478,30 @@ public:
     GridPoint shape() const { return dims_; }
     bool wrap() const { return wrap_; }
 
+    // Number of cubes of dimension <= max_dim in a complete cubical complex on this corner grid
+    size_t total_cubes(dim_type max_dim) const
+    {
+        size_t total = 0;
+        for (unsigned mask = 0; mask < (1u << D); ++mask) {
+            dim_type d = 0;
+            for (unsigned axis = 0; axis < D; ++axis)
+                d += (mask >> axis) & 1u;
+            if (d > max_dim)
+                continue;
+            size_t count = 1;
+            for (unsigned axis = 0; axis < D; ++axis) {
+                const Int ext = (not wrap_ and ((mask >> axis) & 1u)) ? dims_[axis] - 1 : dims_[axis];
+                if (ext <= 0) {
+                    count = 0;
+                    break;
+                }
+                count *= static_cast<size_t>(ext);
+            }
+            total += count;
+        }
+        return total;
+    }
+
     template<typename I, size_t DD>
     friend std::ostream& operator<<(std::ostream& out, const GridDomain<I, DD>& g);
 
@@ -490,8 +514,8 @@ public:
 #endif
 
 private:
-    GridPoint dims_;
-    GridPoint strides_;
+    GridPoint dims_ {};
+    GridPoint strides_ {};
     bool c_order_ {true};
     bool wrap_ {false};
 };

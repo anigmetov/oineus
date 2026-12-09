@@ -151,19 +151,30 @@ def test_kicr_vertex_map_permuted_subsample(packed):
         _kicr(K, L, check_shared_values=True)
 
 
-def test_kicr_resort_requires_consistent_values():
-    # a permuting vertex_map forces the re-sort; if L's values are not K's, the re-sorted
-    # copy would be out of value order, which must be an error, not wrong diagrams
+def test_kicr_resort_and_value_sync():
+    # check_shared_values is on by default, so noisy values on L are rejected; when explicitly
+    # disabled (check_shared_values=False), KICR syncs its private copy of L to K's values and
+    # re-sorts into K's order, matching the induced subcomplex of K
     rng = np.random.default_rng(8)
     X = rng.random((10, 2))
     idx = np.array([3, 1, 7, 0, 5])
     kw = dict(max_dim=1, max_diameter=10.0)
     K = oin.vr_filtration(X, **kw)
     L_noisy = oin.vr_filtration(X[idx] + 0.1 * rng.standard_normal((5, 2)), **kw)
-    with pytest.raises(RuntimeError, match="orders its cells differently"):
-        _kicr(K, L_noisy, vertex_map=idx)
     with pytest.raises(RuntimeError, match="different values"):
-        _kicr(K, L_noisy, vertex_map=idx, check_shared_values=True)
+        _kicr(K, L_noisy, vertex_map=idx)
+    in_idx = np.zeros(len(X), dtype=bool)
+    in_idx[idx] = True
+    L_ref = K.induced_subfiltration(in_idx)
+    assert _kicr(K, L_noisy, vertex_map=idx, check_shared_values=False) == _kicr(K, L_ref)
+
+    # last-ulp noise that flips two near-tied cells passes check_shared_values and re-sorts cleanly
+    K_tie = oin.list_to_filtration([(0, [0], 0.0), (1, [1], 0.0), (2, [2], 0.0),
+                                    (3, [0, 1], 1.0), (4, [1, 2], np.nextafter(1.0, 2.0))])
+    L_tie = oin.list_to_filtration([(0, [0], 0.0), (1, [1], 0.0), (2, [2], 0.0),
+                                    (3, [0, 1], np.nextafter(1.0, 2.0)), (4, [1, 2], 1.0)])
+    r_tie = oin.compute_kernel_image_cokernel_reduction(K_tie, L_tie)
+    assert [c.value for c in r_tie.fil_L.cells()] == [c.value for c in K_tie.cells()]
 
 
 def test_kicr_vertex_map_on_cropped_grid():
@@ -225,14 +236,15 @@ def test_converted_non_complex_is_rejected():
     with pytest.raises(IndexError):
         oin.reduce(L)
     with pytest.warns(oin.EncodingConversionWarning), pytest.raises(IndexError):
-        _kicr(K, L)
-    # the same into a slim Freudenthal K, whose converted copies are marked partial
+        _kicr(K, L, check_shared_values=False)
+    # the same into a slim Freudenthal K (apparent-pair completeness is checked from cell count,
+    # so is_subfiltration stays false and missing facets raise IndexError consistently)
     K = oin.freudenthal_filtration(rng.random((3, 3)), max_dim=2)
     t = [c for c in K.cells() if c.dim == 2][0].vertices
     L = oin.list_to_filtration([(0, [t[0]], 0.0), (1, [t[1]], 0.0), (2, [t[2]], 0.0),
                                 (3, [t[0], t[1]], 1.0), (4, [t[1], t[2]], 1.0), (5, list(t), 2.0)])
-    with pytest.warns(oin.EncodingConversionWarning), pytest.raises(RuntimeError, match="not a complex"):
-        _kicr(K, L)
+    with pytest.warns(oin.EncodingConversionWarning), pytest.raises(IndexError):
+        _kicr(K, L, check_shared_values=False)
 
 
 def test_kicr_errors():
@@ -294,11 +306,67 @@ def test_kicr_check_shared_values():
     K = oin.vr_filtration(AB, **kw)
     L_scaled = oin.vr_filtration(2.0 * A, **kw)     # same cells, different values
 
-    _kicr(K, L_scaled)                               # off by default: not checked
+    # on by default: rejects mismatched values (including B stacked second without vertex_map)
     with pytest.raises(RuntimeError, match="different values"):
-        _kicr(K, L_scaled, check_shared_values=True)
+        _kicr(K, L_scaled)
+    pts_b = np.array([[0.0, 0.0], [1.0, 0.0]])
+    K_second = oin.vr_filtration(np.vstack([np.array([[0.0, 0.0], [0.1, 0.0], [5.0, 5.0]]), pts_b]), **kw)
+    L_second = oin.vr_filtration(pts_b, **kw)
+    with pytest.raises(RuntimeError, match="different values"):
+        _kicr(K_second, L_second)
+
     L = oin.vr_filtration(A, **kw)
+    assert _kicr(K, L_scaled, check_shared_values=False) == _kicr(K, L)
     assert _kicr(K, L, check_shared_values=True) == _kicr(K, L)
+
+    # last-ulp noise within tolerance is accepted and synced to K's exact values
+    L_ulp = oin.vr_filtration(A, **kw)
+    vals_ulp = [L_ulp.cell_value_by_sorted_id(i) for i in range(L_ulp.size())]
+    vals_ulp[-1] = np.nextafter(vals_ulp[-1], np.inf)
+    L_ulp.set_values(vals_ulp)
+    r_ulp = oin.compute_kernel_image_cokernel_reduction(K, L_ulp)
+    L2K = r_ulp.sorted_L_to_sorted_K()
+    for i in range(r_ulp.fil_L.size()):
+        assert r_ulp.fil_L.cell_value_by_sorted_id(i) == K.cell_value_by_sorted_id(int(L2K[i]))
+
+    # +-inf and NaN mismatches are rejected; identical -inf (as on mapping cylinders) is accepted
+    K_inf = oin.Filtration([oin.Simplex([0], -np.inf), oin.Simplex([1], 0.5)])
+    assert _kicr(K_inf, oin.Filtration([oin.Simplex([0], -np.inf)])) is not None
+    with pytest.raises(RuntimeError, match="different values"):
+        _kicr(K_inf, oin.Filtration([oin.Simplex([0], 0.0)]))
+    with pytest.raises(RuntimeError, match="different values"):
+        _kicr(K_inf, oin.Filtration([oin.Simplex([0], np.inf)]))
+    with pytest.raises(RuntimeError, match="different values"):
+        _kicr(K_inf, oin.Filtration([oin.Simplex([0], np.nan)]))
+
+    # superlevel (negate=True) check and sync
+    g = rng.random((4, 4))
+    K_sup = oin.freudenthal_filtration(g, negate=True)
+    mask_sup = np.zeros(16, dtype=bool)
+    mask_sup[:6] = True
+    L_sup = K_sup.induced_subfiltration(mask_sup)
+    assert _kicr(K_sup, L_sup) is not None
+    L_sup_bad = oin.freudenthal_filtration(g + 1.0, negate=True).induced_subfiltration(mask_sup)
+    with pytest.raises(RuntimeError, match="different values"):
+        _kicr(K_sup, L_sup_bad)
+    assert _kicr(K_sup, L_sup_bad, check_shared_values=False) == _kicr(K_sup, L_sup)
+
+    # float32 tolerance and value sync
+    if hasattr(oin._oineus, "_f32"):
+        A32 = A.astype(np.float32)
+        AB32 = AB.astype(np.float32)
+        K32 = oin.vr_filtration(AB32, **kw)
+        L32 = oin.vr_filtration(A32, **kw)
+        vals32 = np.array([L32.cell_value_by_sorted_id(i) for i in range(L32.size())], dtype=np.float32)
+        vals32[-1] = np.nextafter(vals32[-1], np.float32(np.inf))
+        L32.set_values(vals32)
+        r32 = oin.compute_kernel_image_cokernel_reduction(K32, L32)
+        L2K32 = r32.sorted_L_to_sorted_K()
+        for i in range(r32.fil_L.size()):
+            assert r32.fil_L.cell_value_by_sorted_id(i) == K32.cell_value_by_sorted_id(int(L2K32[i]))
+        L32_bad = oin.vr_filtration((2.0 * A).astype(np.float32), **kw)
+        with pytest.raises(RuntimeError, match="different values"):
+            _kicr(K32, L32_bad)
 
 
 def test_relative_diagrams_packed_on_different_point_counts():
@@ -643,3 +711,154 @@ def test_uncombinable_cell_types():
     with pytest.warns(oin.EncodingConversionWarning):
         with pytest.raises(RuntimeError, match="cannot convert"):
             oin.min_filtration(oin.vr_filtration(rng.random((3, 2)), max_dim=1, packed=False), big)
+
+
+def test_min_filtration_preserves_subfiltrations_and_missing_dims():
+    rng = np.random.default_rng(15)
+    K = oin.vr_filtration(rng.random((4, 2)), max_dim=2, max_diameter=10.0, packed=False)
+
+    # missing intermediate dimension (vertices + triangles, no edges)
+    S_gap = K.subfiltration(lambda c: c.dim != 1)
+    M_gap = oin.min_filtration(S_gap, S_gap)
+    M_gap_idx, _, _ = oin.min_filtration(S_gap, S_gap, with_indices=True)
+    assert M_gap.size() == M_gap_idx.size() == S_gap.size()
+    assert _dgms(oin.reduce(M_gap).diagram(M_gap), 2) == _dgms(oin.reduce(S_gap).diagram(S_gap), 2)
+
+    # missing dimension 0 (edges + triangles, no vertices: dim_last(0) == -1)
+    S_no0 = K.subfiltration(lambda c: c.dim >= 1)
+    M_no0 = oin.min_filtration(S_no0, S_no0)
+    for n_threads in (1, 2):
+        for dualize in (False, True):
+            d_s = oin.reduce(S_no0, n_threads=n_threads, dualize=dualize)
+            d_m = oin.reduce(M_no0, n_threads=n_threads, dualize=dualize)
+            assert _dgms(d_m.diagram(M_no0), 2) == _dgms(d_s.diagram(S_no0), 2)
+    assert M_no0.boundary_matrix() == S_no0.boundary_matrix()
+    assert any(len(col) > 0 for col in M_no0.boundary_matrix())
+
+    # missing facet (all dims present, edge [0, 1] dropped)
+    S_open = K.subfiltration(lambda c: list(c.vertices) != [0, 1])
+    M_open = oin.min_filtration(S_open, S_open)
+    assert _dgms(oin.reduce(M_open).diagram(M_open), 2) == _dgms(oin.reduce(S_open).diagram(S_open), 2)
+
+    # incomplete grid crops where is_subfiltration is False must still disable apparent-pair
+    # shortcuts (has_complete_grid_geometry() == False)
+    dom = oin.GridDomain_2D(3, 3)
+    c_v0 = oin.Cube_2D(anchor_vertex=[0, 0], spanning_dims=[], domain=dom, value=0.0)
+    c_v1 = oin.Cube_2D(anchor_vertex=[1, 0], spanning_dims=[], domain=dom, value=0.1)
+    c_e01 = oin.Cube_2D(anchor_vertex=[0, 0], spanning_dims=[0], domain=dom, value=0.5)
+    cube_crop = oin.Filtration([c_v0, c_v1, c_e01])
+    cube_min = oin.min_filtration(cube_crop, cube_crop)
+    for dualize in (False, True):
+        ref = _dgms(oin.reduce(cube_min, n_threads=1, dualize=dualize, use_apparent_pairs=False).diagram(cube_min), 1)
+        par = _dgms(oin.reduce(cube_min, n_threads=2, dualize=dualize, use_apparent_pairs=True).diagram(cube_min), 1)
+        assert par == ref
+
+    fr_full = oin.freudenthal_filtration(rng.random((4, 4)), max_dim=2)
+    fat_crop = oin.Filtration([oin.Simplex([0], 0.0), oin.Simplex([1], 0.1), oin.Simplex([5], 0.2),
+                               oin.Simplex([0, 1], 0.3), oin.Simplex([1, 5], 0.4), oin.Simplex([0, 5], 0.5),
+                               oin.Simplex([0, 1, 5], 0.6)])
+    with pytest.warns(oin.EncodingConversionWarning):
+        r_crop = oin.compute_kernel_image_cokernel_reduction(fr_full, fat_crop,
+                                                             params=oin.KICRParams(check_shared_values=False))
+    for dualize in (False, True):
+        ref = _dgms(oin.reduce(r_crop.fil_L, n_threads=1, dualize=dualize, use_apparent_pairs=False).diagram(r_crop.fil_L), 2)
+        par = _dgms(oin.reduce(r_crop.fil_L, n_threads=2, dualize=dualize, use_apparent_pairs=True).diagram(r_crop.fil_L), 2)
+        assert par == ref
+
+
+def test_mapping_cylinder_checks_freudenthal_grids_and_subcomplex():
+    rng = np.random.default_rng(16)
+    v0 = oin.CombinatorialSimplex(1000, [1000])
+    v1 = oin.CombinatorialSimplex(1001, [1001])
+
+    g_full = oin.freudenthal_filtration(np.array([0.5, 0.8, 1.0, 2.0]))
+    g_crop = oin.freudenthal_filtration(np.array([0.8, 1.0]))
+    with pytest.raises(RuntimeError, match="different grids"):
+        oin.mapping_cylinder(g_crop, g_full, v0, v1)
+
+    g_4x6 = oin.freudenthal_filtration(rng.random((4, 6)), max_dim=2)
+    g_6x4 = oin.freudenthal_filtration(rng.random((6, 4)), max_dim=2)
+    with pytest.raises(RuntimeError, match="different grids"):
+        oin.mapping_cylinder(g_4x6, g_6x4, v0, v1)
+
+    # default-constructed empty cubical filtration domain is zero-initialized
+    assert list(oin._oineus._CubeFiltration_2D([]).domain.shape) == [0, 0]
+
+    # differentiable mapping_cylinder_filtration rejects mismatched slim Freudenthal grids too
+    try:
+        import torch
+        import oineus.diff as od
+    except ImportError:
+        torch = None
+    if torch is not None:
+        df_crop = od.freudenthal_filtration(torch.tensor([0.8, 1.0], dtype=torch.float64), slim=True)
+        df_full = od.freudenthal_filtration(torch.tensor([0.5, 0.8, 1.0, 2.0], dtype=torch.float64), slim=True)
+        with pytest.raises(RuntimeError, match="different grids"):
+            od.mapping_cylinder_filtration(df_crop, df_full, v0, v1)
+
+    # non-subcomplex gives a clear RuntimeError instead of a bare uid IndexError
+    f_dom = oin.list_to_filtration([(0, [0], 0.0), (1, [1], 0.0), (2, [0, 1], 1.0)])
+    f_cod = oin.list_to_filtration([(0, [0], 0.0), (1, [1], 0.0)])
+    with pytest.raises(RuntimeError, match="not a subcomplex"):
+        oin.mapping_cylinder(f_dom, f_cod, v0, v1)
+
+    # multiply_filtration and mapping_cylinder preserve subfiltration state (missing dims/facets)
+    K = oin.vr_filtration(rng.random((4, 2)), max_dim=2, max_diameter=10.0, packed=False)
+    S_gap = K.subfiltration(lambda c: c.dim != 1)
+    S_open = K.subfiltration(lambda c: list(c.vertices) != [0, 1])
+    P_gap = oin.multiply_filtration(S_gap, v0)
+    assert P_gap.size() == S_gap.size()
+    P_open = oin.multiply_filtration(S_open, v0)
+    C_open = oin.mapping_cylinder(S_open, S_open, v0, v1)
+    assert oin.reduce(P_open).diagram(P_open) is not None
+    assert oin.reduce(C_open).diagram(C_open) is not None
+
+
+def test_reset_ids_to_sorted_ids_on_subfiltrations():
+    rng = np.random.default_rng(17)
+    mask_vr = np.zeros(10, dtype=bool)
+    mask_vr[:4] = True
+    mask_grid = np.zeros(16, dtype=bool)
+    mask_grid[:6] = True
+    for fil in (
+        oin.vr_filtration(rng.random((10, 2)), max_dim=2, packed=False).induced_subfiltration(mask_vr),
+        oin.vr_filtration(rng.random((10, 2)), max_dim=2, packed=True).induced_subfiltration(mask_vr),
+        oin.freudenthal_filtration(rng.random((4, 4))).induced_subfiltration(mask_grid),
+        oin.cube_filtration(rng.random((4, 4))).induced_subfiltration(mask_grid),
+    ):
+        fil.reset_ids_to_sorted_ids()
+        assert list(fil.sorting_permutation()) == list(range(fil.size()))
+        assert list(fil.inv_sorting_permutation()) == list(range(fil.size()))
+        assert [fil.id_by_sorted_id(i) for i in range(fil.size())] == list(range(fil.size()))
+        assert [fil.sorted_id_by_id(i) for i in range(fil.size())] == list(range(fil.size()))
+        if hasattr(fil[0], "id"):
+            assert [c.id for c in fil.cells()] == list(range(fil.size()))
+
+
+def test_packed_setstate_rejects_invalid_or_narrow_bit_widths():
+    rng = np.random.default_rng(18)
+    K64 = oin.vr_filtration(rng.random((5, 2)), max_dim=0)
+    K128 = oin.vr_filtration(rng.random((17, 2)) * 1e-3, max_dim=16, max_diameter=1e-9)
+    assert type(K64).__name__ == "_PackedSimplexFiltration_64"
+    assert type(K128).__name__ == "_PackedSimplexFiltration_128"
+    K64_empty = K64.without_cells(list(range(K64.size())))
+    assert K64_empty.size() == 0
+
+    for K in (K64, K128):
+        base_state = list(K.__getstate__())
+        for bad_bits, exc in ((0, ValueError), (-3, ValueError), (64, ValueError),
+                              (1, RuntimeError), (2, RuntimeError)):
+            st = list(base_state)
+            st[-1] = bad_bits
+            obj = type(K).__new__(type(K))
+            with pytest.raises(exc):
+                obj.__setstate__(tuple(st))
+
+    # empty packed filtration must also reject invalid geom.bits up front
+    empty_state = list(K64_empty.__getstate__())
+    for bad_bits in (0, -3, 64, 128):
+        st = list(empty_state)
+        st[-1] = bad_bits
+        obj = type(K64_empty).__new__(type(K64_empty))
+        with pytest.raises(ValueError):
+            obj.__setstate__(tuple(st))

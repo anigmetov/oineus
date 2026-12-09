@@ -120,11 +120,16 @@ bool has_unencodable_uid(const ProductCell<CellA, CellB>& sigma)
 template<class Cell, class Real>
 std::vector<size_t> get_inclusion_mapping(const Filtration<Cell, Real>& fil_domain, const Filtration<Cell, Real>& fil_target)
 {
-    std::vector<size_t> result(fil_domain.size(), k_invalid_index);
+    std::vector<size_t> result;
+    result.reserve(fil_domain.size());
 
     for(size_t sigma_idx = 0 ; sigma_idx < fil_domain.size() ; ++sigma_idx) {
-        size_t image_sigma_idx = fil_target.get_sorted_id_by_uid(fil_domain.get_cell(sigma_idx).get_uid());
-        result.push_back(image_sigma_idx);
+        auto image_sigma_idx = fil_target.sorted_id_by_uid_or_neg_(fil_domain.cells()[sigma_idx].get_uid());
+        if (image_sigma_idx < 0) {
+            throw std::runtime_error("mapping_cylinder: fil_domain is not a subcomplex of fil_codomain: "
+                    + describe_cell(fil_domain, sigma_idx) + " of fil_domain is not in fil_codomain");
+        }
+        result.push_back(static_cast<size_t>(image_sigma_idx));
     }
 
     return result;
@@ -169,7 +174,7 @@ multiply_filtration(const Filtration<Cell, Real>& fil,
     result_simplices.reserve(fil.size());
     append_products(fil.cells(), sigma, sigma_value, fil.negate(), result_simplices);
 
-    return { result_simplices, fil.negate() };
+    return { std::move(result_simplices), fil.negate(), 1, fil.is_subfiltration() };
 }
 
 // Convenience overload: sigma value defaults to filtration-order -inf,
@@ -238,7 +243,8 @@ build_mapping_cylinder(const Filtration<Cell, Real>& fil_domain,
     // get cylinder interior simplices
     append_products(fil_domain.cells(), edge, edge_value, negate, cyl_simplices);
 
-    return Filtration<ProdCell, Real>(cyl_simplices, fil_domain.negate());
+    const bool is_sub = fil_domain.is_subfiltration() or fil_codomain.is_subfiltration();
+    return Filtration<ProdCell, Real>(std::move(cyl_simplices), fil_domain.negate(), 1, is_sub);
 }
 
 // Convenience overload: vertex values default to filtration-order -inf,

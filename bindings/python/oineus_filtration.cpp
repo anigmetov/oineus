@@ -317,6 +317,8 @@ struct SlimFilTraits<oin::Simplex<oin_int, oin::BitPacked<oin_int, Word>>, Real>
         local.dim_last_ = std::get<6>(t);
         local.kind_ = std::get<7>(t);
         oin::PackedGeom geom{std::get<8>(t)};
+        if (geom.bits <= 0 or static_cast<size_t>(geom.bits) >= 8 * sizeof(oin_int))
+            throw std::invalid_argument("PackedSimplexFiltration: invalid bit width " + std::to_string(geom.bits));
         local.set_geometry(geom);
         const auto& fat = std::get<1>(t);
         typename Fil::CellVector slim_cells;
@@ -446,6 +448,13 @@ void register_slim_filtration(nb::module_& m)
         cls.def("__setstate__", [](Fil& fil, const typename T::OldStateTuple& t) {
             T::setstate(fil, without_stored_uid_index(t));
         });
+    if constexpr (requires(const Fil& f) { f.geometry().domain; }) {
+        cls.def_prop_ro("domain", [](const Fil& fil) { return fil.geometry().domain; },
+                        "GridDomain on which this Freudenthal filtration was built.");
+    } else if constexpr (requires(const Fil& f) { f.geometry().shape(); }) {
+        cls.def_prop_ro("domain", [](const Fil& fil) { return fil.geometry(); },
+                        "GridDomain on which this cubical filtration was built.");
+    }
 
     // Simplex-vertex extractors (parity with the fat Filtration), for the simplicial slim/packed
     // encodings only -- a slim/packed cell materializes its vertices from the shared geometry.

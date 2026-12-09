@@ -1,7 +1,7 @@
 import numpy as np
 import eagerpy as epy
 
-from .. import _oineus, _SLIM_SIMPLEX_FIL_TYPES, Simplex
+from .. import _oineus, _check_freudenthal_grids_match, _to_fat_simplex_filtration, Simplex
 from .._dtype import module_of_oineus_obj
 from .diff_filtration import DiffFiltration
 
@@ -11,25 +11,11 @@ def _fatten_under_with_values(under_fil, values):
 
     mapping_cylinder's C++ builder is fat-Simplex-only and returns value indices
     aligned to the filtration order it is handed, so a slim/packed under-filtration
-    must be fattened first. The fat _Filtration constructor re-sorts the cells by the
-    same (value, dim, id) keys that ``under_fil.cells()`` already emits in sorted order
-    (id is a total tie-break), so the rebuild is ORDER-PRESERVING: fat cell j is the
-    materialization of under_fil cell j, and ``values`` (aligned to the under_fil sorted
-    order) is therefore already aligned to the fat order -- no permutation is needed.
-
-    Do NOT reintroduce a per-cell Python permutation here: building one via
-    under_fil.sorted_id_by_uid(fat.cell(j).uid) is an O(n) loop with ~3 binding
-    round-trips per cell over a (million-cell) filtration, which dwarfs the actual
-    reduction (CLAUDE.md: do not wrap a mildly-superlinear C++ core in a linear Python
-    loop). The identity is asserted by tests/test_diff_vr_packed.py
-    (test_diff_mapping_cylinder_packed_matches_fat, cell-for-cell vs the fat path). A
-    hypothetical future encoding whose fat rebuild reorders would need a C++-side
-    permutation (a vectorized sorted_id_by_uid binding), never a Python loop.
+    must be fattened first. _to_fat_simplex_filtration delegates to C++
+    convert_filtration, which preserves sorted_id order cell-for-cell without
+    re-sorting, so ``values`` remains aligned with no permutation.
     """
-    if not isinstance(under_fil, _SLIM_SIMPLEX_FIL_TYPES):
-        return under_fil, values
-    # rebuild the fat _Filtration in under_fil's own (float32/float64) backend
-    return module_of_oineus_obj(under_fil)._Filtration(under_fil.cells(), under_fil.negate), values
+    return _to_fat_simplex_filtration(under_fil), values
 
 
 def mapping_cylinder_filtration(fil_domain: DiffFiltration, fil_codomain: DiffFiltration,
@@ -37,6 +23,8 @@ def mapping_cylinder_filtration(fil_domain: DiffFiltration, fil_codomain: DiffFi
                                 v_domain_value=None, v_codomain_value=None) -> DiffFiltration:
     assert type(fil_domain) is DiffFiltration
     assert type(fil_codomain) is DiffFiltration
+    _check_freudenthal_grids_match(
+        fil_domain.under_fil, fil_codomain.under_fil, "mapping_cylinder_filtration")
 
     # Simplex is the cross-backend marker, so a valued vertex from a float32 filtration is
     # recognized and stripped to its (shared) combinatorial cell too.
