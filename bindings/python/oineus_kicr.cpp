@@ -125,7 +125,7 @@ void init_oineus_kicr_class(nb::module_& m, const std::string& class_name)
                       oin::check_vertex_map(vertex_map, K);
                   auto converted = oin::convert_filtration<Cell>(L, K.geometry(), params.n_threads, vertex_map);
                   try {
-                      return KICR(K, std::move(converted), params);
+                      return KICR(K, std::move(converted), params, {}, not vertex_map.empty());
                   } catch (const std::runtime_error& e) {
                       if (vertex_map.empty())
                           throw;

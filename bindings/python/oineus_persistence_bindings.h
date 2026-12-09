@@ -272,38 +272,48 @@ template<unsigned D> struct ConvertibleFrom<FrCell<D>> { using type = TypeList<F
 // vertex set is not a cell of this filtration is reported as "not present" (out_of_range),
 // matching the fat Simplex accessor contract.
 template<class Int, unsigned D>
+std::optional<Int> try_fr_slim_uid_from_comb_uid(const oin::FrGeometry<Int, D>& geom,
+        unsigned __int128 comb_uid, std::vector<Int>& scratch)
+{
+    // grid vertex ids are < domain.size(); a uid decoding past that is not present
+    if (not oin::try_vertices_from_simplex_uid<Int>(comb_uid, scratch, geom.domain.size()))
+        return std::nullopt;
+    return geom.try_uid_of_vertices(scratch);
+}
+
+template<class Int, unsigned D>
 Int fr_slim_uid_from_comb_uid(const oin::FrGeometry<Int, D>& geom, unsigned __int128 comb_uid)
 {
-    std::vector<Int> vids = oin::vertices_from_simplex_uid<Int>(comb_uid);
-    try {
-        return geom.uid_of_vertices(vids);
-    } catch (const std::runtime_error&) {
-        // vertex set is not a Freudenthal simplex of this grid -> not a cell here
+    std::vector<Int> scratch;
+    auto uid = try_fr_slim_uid_from_comb_uid<Int, D>(geom, comb_uid, scratch);
+    if (not uid)
         throw std::out_of_range("Filtration: uid not present in filtration");
-    }
+    return *uid;
+}
+
+template<class Int, class Word>
+std::optional<Word> try_packed_word_uid_from_comb_uid(const oin::PackedGeom& geom,
+        unsigned __int128 comb_uid, std::vector<Int>& scratch)
+{
+    const int field_bits = geom.bits;
+    if (field_bits <= 0 or static_cast<size_t>(field_bits) >= 8 * sizeof(Int))
+        return std::nullopt;
+    // vertex ids that fit the field are < 2^bits; a uid decoding past that is not present
+    const Int vertex_bound = field_bits < static_cast<int>(8 * sizeof(Int)) - 1
+            ? (Int(1) << field_bits) : std::numeric_limits<Int>::max();
+    if (not oin::try_vertices_from_simplex_uid<Int>(comb_uid, scratch, vertex_bound))
+        return std::nullopt;
+    return oin::BitPacked<Int, Word>::try_encode(scratch, geom);
 }
 
 template<class Int, class Word>
 Word packed_word_uid_from_comb_uid(const oin::PackedGeom& geom, unsigned __int128 comb_uid)
 {
-    std::vector<Int> vids = oin::vertices_from_simplex_uid<Int>(comb_uid);
-    const int field_bits = geom.bits;
-    const int word_bits = static_cast<int>(8 * sizeof(Word));
-    if (field_bits <= 0 or static_cast<size_t>(field_bits) >= 8 * sizeof(Int))
+    std::vector<Int> scratch;
+    auto uid = try_packed_word_uid_from_comb_uid<Int, Word>(geom, comb_uid, scratch);
+    if (not uid)
         throw std::out_of_range("Filtration: uid not present in filtration");
-    // A foreign uid may decode to a simplex that does not FIT this filtration's packing:
-    // too many vertices for the Word, or a vertex id wider than the field. BitPacked::pack
-    // would then bit-spill (e.g. pack({32}) == pack({0,1}) at bits=5) and the Word could
-    // alias a different, present cell -- silently returning the wrong cell. Such a simplex
-    // is not in this filtration, so report "not present" (matching the fat accessor).
-    if (static_cast<int>(vids.size()) * field_bits > word_bits)
-        throw std::out_of_range("Filtration: uid not present in filtration");
-    if (field_bits < word_bits) {
-        for (Int v : vids)
-            if (v < 0 || (static_cast<Word>(v) >> field_bits) != 0)
-                throw std::out_of_range("Filtration: uid not present in filtration");
-    }
-    return oin::BitPacked<Int, Word>::pack(vids, geom.bits);
+    return *uid;
 }
 
 template<class Real>

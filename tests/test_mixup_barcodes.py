@@ -516,5 +516,23 @@ def test_sorted_l_to_sorted_k_is_int64_zero_copy():
     assert np.shares_memory(a, np.asarray(a, dtype=np.int64))
 
 
+def test_mixup_barcodes_of_filtrations_vertex_map():
+    rng = np.random.default_rng(21)
+    A = rng.random((8, 2))
+    B = rng.random((6, 2))
+    X = np.vstack([B, A])
+    thr = float(oin.max_distance(A))
+    K = oin.vr_filtration(X, max_dim=2, max_diameter=thr)
+    perm = rng.permutation(len(A))
+    L_perm = oin.vr_filtration(A[perm], max_dim=2, max_diameter=thr)
+    vmap = len(B) + perm
+
+    mb_mapped = oin.mixup_barcodes_of_filtrations(K, L_perm, max_dim=1, vertex_map=vmap)
+    mb_direct = oin.mixup_barcodes(A, B, max_dim=1, max_diameter=thr)
+    for dim in (0, 1):
+        assert_rows_equal(mb_mapped.in_dimension(dim), mb_direct.in_dimension(dim))
+        assert_rows_equal(mb_mapped.essential_in_dimension(dim), mb_direct.essential_in_dimension(dim))
+
+
 if __name__ == "__main__":
     pytest.main(["-v", __file__])

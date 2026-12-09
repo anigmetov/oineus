@@ -351,7 +351,7 @@ class MixupBarcodes:
         return f"MixupBarcodes(max_dim={self.max_dim}, bars={sizes}, total_mixup={tm})"
 
 
-def mixup_barcodes_of_filtrations(K, L, max_dim=None, n_threads=1):
+def mixup_barcodes_of_filtrations(K, L, max_dim=None, n_threads=1, vertex_map=None):
     """Mixup barcodes of the inclusion of filtrations L -> K.
 
     K, L: oineus filtrations with L a subcomplex of K (every cell of L is
@@ -363,6 +363,8 @@ def mixup_barcodes_of_filtrations(K, L, max_dim=None, n_threads=1):
     max_dim: largest homological degree to report; default K.max_dim - 1
     (bars in degree K.max_dim cannot die for lack of higher cells).
     n_threads: parallelism of the underlying reductions.
+    vertex_map: optional 1-D sequence relabelling L's vertices into K's
+    (L's vertex v is K's vertex vertex_map[v]; None means the identity).
 
     Returns a MixupBarcodes object.
     """
@@ -383,7 +385,7 @@ def mixup_barcodes_of_filtrations(K, L, max_dim=None, n_threads=1):
     params.include_zero_persistence = False
     params.n_threads = max(1, int(n_threads))
 
-    kicr = compute_kernel_image_cokernel_reduction(K, L, params)
+    kicr = compute_kernel_image_cokernel_reduction(K, L, params, vertex_map=vertex_map)
     triples = compute_mixup_triples(kicr, max_dim)
     return MixupBarcodes(triples, max_dim)
 

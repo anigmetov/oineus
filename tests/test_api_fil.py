@@ -413,5 +413,147 @@ def test_raw_uids_every_encoding():
     assert f32.sorted_ids_by_raw_uids(f32.raw_uids()) == list(range(f32.size()))
 
 
+def test_universal_uid_api_and_uniform_contracts():
+    import numpy as np
+    rng = np.random.default_rng(1)
+    pts = rng.random((12, 2))
+    fat = oin.vr_filtration(pts, max_dim=2, max_diameter=0.5, packed=False)
+    packed64 = oin.vr_filtration(pts, max_dim=2, max_diameter=0.5, packed=True)
+    packed128 = oin.vr_filtration(rng.random((100, 2)), max_dim=9, max_diameter=0.1)
+    fr = oin.freudenthal_filtration(rng.random((4, 5)))
+    cube = oin.cube_filtration(rng.random((4, 5)))
+    prod = oin.multiply_filtration(fat, oin.CombinatorialSimplex(100, [100]))
+
+    scalar_fils = {
+        "fat": fat,
+        "packed64": packed64,
+        "packed128": packed128,
+        "freudenthal": fr,
+        "cube": cube,
+    }
+    if hasattr(oin._oineus, "_f32"):
+        scalar_fils["packed64_f32"] = oin.vr_filtration(pts.astype(np.float32), max_dim=2, max_diameter=0.5)
+
+    # Cross-encoding lookup via universal cell.uid (bulk sorted_ids_by_uids and scalar *_by_uid)
+    fat_uids = [c.uid for c in fat.cells()]
+    assert packed64.sorted_ids_by_uids(fat_uids) == list(range(packed64.size()))
+    assert fat.sorted_ids_by_uids([c.uid for c in packed64.cells()]) == list(range(fat.size()))
+
+    for name, fil in scalar_fils.items():
+        uids = [c.uid for c in fil.cells()]
+        assert fil.sorted_ids_by_uids(uids) == list(range(fil.size())), name
+        assert fil.sorted_ids_by_uids(u for u in uids) == list(range(fil.size())), name
+
+        # single-cell accessors accept Python int and numpy integer scalars when uid fits 64 bits
+        u0 = uids[0]
+        assert fil.sorted_id_by_uid(u0) == 0, name
+        assert fil.value_by_uid(u0) == fil.cell_value_by_sorted_id(0), name
+        assert fil.cell_by_uid(u0).uid == u0, name
+        if u0 < (1 << 63):
+            assert fil.sorted_id_by_uid(np.int64(u0)) == 0, name
+            assert fil.sorted_id_by_uid(np.uint64(u0)) == 0, name
+            arr_i64 = np.array([u0, -1, 1 << 62], dtype=np.int64)
+            assert fil.sorted_ids_by_uids(arr_i64)[0] == 0, name
+            assert fil.sorted_ids_by_uids(arr_i64)[1] == -1, name
+
+        # out-of-range / absent integers raise IndexError on *_by_uid and give -1 in bulk lookups
+        absent_ints = [-1, -(1 << 150), 1 << 70, 1 << 124, 1 << 130, np.int64(-5)]
+        if name != "cube":
+            absent_ints.extend([0, np.int64(0), np.uint64(0)])
+        for bad in absent_ints:
+            with pytest.raises(IndexError):
+                fil.sorted_id_by_uid(bad)
+            with pytest.raises(IndexError):
+                fil.value_by_uid(bad)
+            with pytest.raises(IndexError):
+                fil.cell_by_uid(bad)
+        assert fil.sorted_ids_by_uids(absent_ints) == [-1] * len(absent_ints), name
+        raw_absent = [-1, -(1 << 150), 1 << 130, np.int64(-5)]
+        assert fil.sorted_ids_by_raw_uids(raw_absent) == [-1] * len(raw_absent), name
+
+        # non-integers (including bool, numpy.bool_, and boolean mask arrays) raise TypeError
+        for non_int in (1.5, "0", None, (1, 2), True, False, np.bool_(True), np.bool_(False)):
+            with pytest.raises(TypeError):
+                fil.sorted_id_by_uid(non_int)
+            with pytest.raises(TypeError):
+                fil.value_by_uid(non_int)
+            with pytest.raises(TypeError):
+                fil.cell_by_uid(non_int)
+            with pytest.raises(TypeError):
+                fil.sorted_ids_by_uids([non_int])
+            with pytest.raises(TypeError):
+                fil.sorted_ids_by_raw_uids([non_int])
+        bool_mask = np.array([True, False], dtype=bool)
+        for bad_seq in ("abc", b"abc", 42, None, bool_mask):
+            with pytest.raises(TypeError):
+                fil.sorted_ids_by_uids(bad_seq)
+            with pytest.raises(TypeError):
+                fil.sorted_ids_by_raw_uids(bad_seq)
+
+    # exceptions raised by user iterables/generators propagate without turning into TypeError
+    def _broken_gen():
+        yield fat[0].uid
+        raise RuntimeError("boom in generator")
+
+    class _BrokenIter:
+        def __iter__(self):
+            raise RuntimeError("boom in __iter__")
+
+    with pytest.raises(RuntimeError, match="boom in generator"):
+        fat.sorted_ids_by_uids(_broken_gen())
+    with pytest.raises(RuntimeError, match="boom in __iter__"):
+        fat.sorted_ids_by_uids(_BrokenIter())
+    with pytest.raises(RuntimeError, match="boom in generator"):
+        prod.sorted_id_by_uid(_broken_gen())
+    with pytest.raises(RuntimeError, match="boom in generator"):
+        prod.sorted_ids_by_uids([_broken_gen()])
+
+    # _ProdFiltration parity: *_by_uid, sorted_ids_by_uids, negative __getitem__, default n_threads
+    prod_uids = [c.uid for c in prod.cells()]
+    assert prod[-1] == prod.cell(prod.size() - 1)
+    assert prod.boundary_matrix() == prod.boundary_matrix(n_threads=1)
+    assert prod.sorted_ids_by_uids(prod_uids) == list(range(prod.size()))
+    assert prod.sorted_id_by_uid(prod_uids[0]) == 0
+    assert prod.sorted_id_by_uid(list(prod_uids[0])) == 0
+    assert prod.value_by_uid(prod_uids[0]) == prod.cell_value_by_sorted_id(0)
+    assert prod.cell_by_uid(prod_uids[0]).uid == prod_uids[0]
+    for bad_pair in ((-1, 0), (0, -1), (1 << 130, prod_uids[0][1]), (0, 0)):
+        with pytest.raises(IndexError):
+            prod.sorted_id_by_uid(bad_pair)
+        with pytest.raises(IndexError):
+            prod.value_by_uid(bad_pair)
+        with pytest.raises(IndexError):
+            prod.cell_by_uid(bad_pair)
+    assert prod.sorted_ids_by_uids([(-1, 0), (1 << 130, 0), (0, 0)]) == [-1, -1, -1]
+    assert prod.sorted_ids_by_raw_uids([(-1, 0), (1 << 130, 0)]) == [-1, -1]
+    for non_pair in (42, "ab", (1,), (1, 2, 3), (-1, "bad"), (1.5, 2)):
+        with pytest.raises(TypeError):
+            prod.sorted_id_by_uid(non_pair)
+        with pytest.raises(TypeError):
+            prod.sorted_ids_by_uids([non_pair])
+        with pytest.raises(TypeError):
+            prod.sorted_ids_by_raw_uids([non_pair])
+
+
+def test_subfiltration_valued_cells_every_encoding():
+    import numpy as np
+    rng = np.random.default_rng(2)
+    pts = rng.random((10, 2))
+    for fil in (
+        oin.vr_filtration(pts, max_dim=2, max_diameter=1.0, packed=False),
+        oin.vr_filtration(pts, max_dim=2, max_diameter=1.0, packed=True),
+        oin.freudenthal_filtration(rng.random((4, 4))),
+        oin.cube_filtration(rng.random((4, 4))),
+        oin.multiply_filtration(oin.vr_filtration(pts[:4], max_dim=1, packed=False),
+                                oin.Simplex([99], 0.0)),
+    ):
+        vals = [fil.cell_value_by_sorted_id(i) for i in range(fil.size())]
+        thr = float(np.median(vals))
+        sub = fil.subfiltration(lambda c, t=thr: np.bool_(c.value <= t))
+        expected_uids = [c.uid for c in fil.cells() if c.value <= thr]
+        assert [c.uid for c in sub.cells()] == expected_uids
+        assert oin.reduce(sub).diagram(sub) is not None
+
+
 if __name__ == "__main__":
     test_prod_filtration_api()

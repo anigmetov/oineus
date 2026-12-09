@@ -292,7 +292,8 @@ public:
     // to K's cell type (convert_filtration) moves the converted copy in.
     KerImCokReduced(const Fil& K, Fil L,
                     KICRParams& params,
-                    const std::vector<Int>& vertex_map = {})
+                    const std::vector<Int>& vertex_map = {},
+                    bool already_relabelled = false)
             :
             fil_K_(K),
             fil_L_(std::move(L)),
@@ -349,8 +350,9 @@ public:
             if (L_in_K[i] < 0)
                 throw std::runtime_error("Ker-Im-Cok: L is not a subcomplex of K: " + describe_cell(fil_L_, i)
                         + " of L is not in K. "
-                        + (vertex_map.empty() ? "L's vertex v must be K's vertex v (pass vertex_map otherwise), "
-                                              : "Check vertex_map (L's vertex v is K's vertex vertex_map[v]), ")
+                        + ((vertex_map.empty() and not already_relabelled)
+                                ? "L's vertex v must be K's vertex v (pass vertex_map otherwise), "
+                                : "Check vertex_map (L's vertex v is K's vertex vertex_map[v]), ")
                         + "and L must really be a subcomplex: e.g. the alpha complex of A is not a subcomplex of "
                           "the alpha complex of A + B");
             const size_t k = static_cast<size_t>(L_in_K[i]);

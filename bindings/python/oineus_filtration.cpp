@@ -38,11 +38,187 @@ Fil induced_subfiltration_from_array(Fil& fil, VertexMaskArray mask, int n_threa
     return fil.induced_subfiltration(vertex_mask, n_threads);
 }
 
+static const char* const k_sorted_ids_by_uids_doc =
+    "sorted_id of the cell with each universal uid (cell.uid; (uid_1, uid_2) pairs for\n"
+    "product cells), as a list; -1 where this filtration has no such cell (including out-of-\n"
+    "range integer uids). Non-integer values raise TypeError.";
+
 static const char* const k_sorted_ids_by_raw_uids_doc =
     "sorted_id of the cell with each raw uid (see raw_uids), as a list; -1 where this\n"
-    "filtration has no such cell. Raw uids taken from a filtration of another type, grid\n"
-    "shape or max_dim may silently match unrelated cells. A value that cannot be a raw uid\n"
-    "of this encoding (e.g. negative, or too wide) raises TypeError or gives -1.";
+    "filtration has no such cell (including out-of-range integer uids). Raw uids taken from\n"
+    "a filtration of another type, grid shape or max_dim may silently match unrelated cells.\n"
+    "Non-integer values raise TypeError.";
+
+// Parse a Python integer-like (__index__) object into unsigned __int128.
+// Throws nb::type_error on non-integers; returns false for negative or >= 2^128 integers.
+static bool try_parse_uint128(PyObject* obj, unsigned __int128& out)
+{
+    bool is_int = false;
+    bool ok = oineus_python::try_parse_uint128(obj, out, /*allow_index=*/true,
+                                               /*propagate_index_err=*/true, &is_int);
+    if (!is_int)
+        throw nb::type_error("expected an integer uid");
+    return ok;
+}
+
+template<class Uid>
+static bool try_parse_py_uid(nb::handle h, Uid& out)
+{
+    if constexpr (std::is_same_v<Uid, unsigned __int128>) {
+        return try_parse_uint128(h.ptr(), out);
+    } else if constexpr (std::is_same_v<Uid, std::uint64_t>) {
+        unsigned __int128 v = 0;
+        if (!try_parse_uint128(h.ptr(), v) || (v >> 64) != 0)
+            return false;
+        out = static_cast<std::uint64_t>(v);
+        return true;
+    } else if constexpr (std::is_same_v<Uid, oin_int>) {
+        unsigned __int128 v = 0;
+        if (!try_parse_uint128(h.ptr(), v)
+                || v > static_cast<unsigned __int128>(std::numeric_limits<oin_int>::max()))
+            return false;
+        out = static_cast<oin_int>(v);
+        return true;
+    } else if constexpr (std::is_same_v<Uid, std::pair<unsigned __int128, unsigned __int128>>) {
+        PyObject* p = h.ptr();
+        if (PyUnicode_Check(p) || PyBytes_Check(p))
+            throw nb::type_error("expected a (uid_1, uid_2) pair of integer uids");
+        nb::object seq_owner;
+        if (!PyTuple_Check(p) && !PyList_Check(p)) {
+            PyObject* seq = PySequence_Fast(p, "expected a (uid_1, uid_2) pair of integer uids");
+            if (!seq)
+                throw nb::python_error();
+            seq_owner = nb::steal(seq);
+            p = seq_owner.ptr();
+        }
+        if (PySequence_Fast_GET_SIZE(p) != 2)
+            throw nb::type_error("expected a (uid_1, uid_2) pair of integer uids");
+        PyObject** items = PySequence_Fast_ITEMS(p);
+        nb::object item0 = nb::borrow(items[0]);
+        nb::object item1 = nb::borrow(items[1]);
+        unsigned __int128 u1 = 0, u2 = 0;
+        bool ok1 = try_parse_uint128(item0.ptr(), u1);
+        bool ok2 = try_parse_uint128(item1.ptr(), u2);
+        if (!ok1 || !ok2)
+            return false;
+        out = {u1, u2};
+        return true;
+    } else {
+        static_assert(sizeof(Uid) == 0, "unsupported Uid type");
+    }
+}
+
+template<class Uid>
+static Uid parse_py_uid_or_throw(nb::handle h)
+{
+    Uid uid {};
+    if (!try_parse_py_uid<Uid>(h, uid))
+        throw std::out_of_range("Filtration: uid not present in filtration");
+    return uid;
+}
+
+template<class Uid>
+static void parse_py_uid_sequence(nb::handle py_uids, std::vector<Uid>& parsed, std::vector<char>& valid)
+{
+    PyObject* p = py_uids.ptr();
+    if (PyUnicode_Check(p) || PyBytes_Check(p))
+        throw nb::type_error("uids must be an iterable of integer uids, not str or bytes");
+
+    if constexpr (!std::is_same_v<Uid, std::pair<unsigned __int128, unsigned __int128>>) {
+        nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> arr_i64;
+        if (nb::try_cast(py_uids, arr_i64, /*convert=*/false)) {
+            const size_t n = static_cast<size_t>(arr_i64.shape(0));
+            const int64_t* data = arr_i64.data();
+            parsed.assign(n, Uid{});
+            valid.assign(n, 0);
+            for (size_t i = 0; i < n; ++i) {
+                if (data[i] >= 0) {
+                    if constexpr (std::is_same_v<Uid, oin_int>) {
+                        if (data[i] <= static_cast<int64_t>(std::numeric_limits<oin_int>::max())) {
+                            parsed[i] = static_cast<oin_int>(data[i]);
+                            valid[i] = 1;
+                        }
+                    } else {
+                        parsed[i] = static_cast<Uid>(static_cast<uint64_t>(data[i]));
+                        valid[i] = 1;
+                    }
+                }
+            }
+            return;
+        }
+        nb::ndarray<const uint64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> arr_u64;
+        if (nb::try_cast(py_uids, arr_u64, /*convert=*/false)) {
+            const size_t n = static_cast<size_t>(arr_u64.shape(0));
+            const uint64_t* data = arr_u64.data();
+            parsed.assign(n, Uid{});
+            valid.assign(n, 0);
+            for (size_t i = 0; i < n; ++i) {
+                if constexpr (std::is_same_v<Uid, oin_int>) {
+                    if (data[i] <= static_cast<uint64_t>(std::numeric_limits<oin_int>::max())) {
+                        parsed[i] = static_cast<oin_int>(data[i]);
+                        valid[i] = 1;
+                    }
+                } else {
+                    parsed[i] = static_cast<Uid>(data[i]);
+                    valid[i] = 1;
+                }
+            }
+            return;
+        }
+    }
+
+    PyObject* iter = PyObject_GetIter(p);
+    if (!iter)
+        throw nb::python_error();
+    nb::object iter_owner = nb::steal(iter);
+
+    Py_ssize_t hint = PyObject_LengthHint(p, 0);
+    if (hint < 0)
+        throw nb::python_error();
+    if (hint > 0) {
+        parsed.reserve(static_cast<size_t>(hint));
+        valid.reserve(static_cast<size_t>(hint));
+    }
+    while (PyObject* item = PyIter_Next(iter)) {
+        nb::object item_owner = nb::steal(item);
+        Uid u {};
+        bool ok = try_parse_py_uid<Uid>(item_owner, u);
+        parsed.push_back(u);
+        valid.push_back(ok ? 1 : 0);
+    }
+    if (PyErr_Occurred())
+        throw nb::python_error();
+}
+
+template<class Fil>
+static std::vector<oin_int> lookup_sorted_ids_by_cell_uids(const Fil& fil, nb::handle py_uids)
+{
+    using CellUid = typename Fil::CellUid;
+    std::vector<CellUid> parsed;
+    std::vector<char> valid;
+    parse_py_uid_sequence<CellUid>(py_uids, parsed, valid);
+
+    std::vector<oin_int> result(parsed.size(), oin_int(-1));
+    oineus_python::SignalGuard guard;
+    nb::gil_scoped_release release;
+    for (size_t i = 0; i < parsed.size(); ++i) {
+        if ((i & 4095) == 0 and oin::interrupted())
+            throw oin::interrupted_exception{};
+        if (valid[i])
+            result[i] = fil.sorted_id_by_uid_or_neg_(parsed[i]);
+    }
+    return result;
+}
+
+template<class CellObj>
+static bool eval_py_cell_predicate(nb::callable& py_pred, const CellObj& cell)
+{
+    nb::object res = py_pred(cell);
+    int truth = PyObject_IsTrue(res.ptr());
+    if (truth < 0)
+        throw nb::python_error();
+    return truth != 0;
+}
 
 
 // True for the simplicial cell encodings (fat / Freudenthal anchor+type / bit-packed),
@@ -159,6 +335,10 @@ struct SlimFilTraits<oin::Cube<oin_int, D>, Real> {
     static std::vector<FatValue> fatten_all_(const Fil& fil) { return fatten_all<oin_int, D, oin_real>(fil); }
     static SlimValue slim(const FatValue& fc, const Geometry&) { return slim_cube<oin_int, D, oin_real>(fc); }
     static typename Cell::Uid to_slim_uid(const Geometry&, UidArg uid) { return uid; }
+    static std::optional<typename Cell::Uid> try_to_slim_uid(const Geometry&, UidArg uid, std::vector<oin_int>&)
+    {
+        return uid;
+    }
 
     using StateTuple = std::tuple<decltype(Fil::negate_), std::vector<FatValue>, decltype(Fil::is_subfiltration_),
             decltype(Fil::id_to_sorted_id_), decltype(Fil::sorted_id_to_id_),
@@ -223,6 +403,10 @@ struct SlimFilTraits<oin::Simplex<oin_int, oin::FreudenthalAnchorType<oin_int, D
     static std::vector<FatValue> fatten_all_(const Fil& fil) { return fatten_all_fr<oin_int, D, oin_real>(fil); }
     static SlimValue slim(const FatValue& fc, const Geometry& g) { return slim_simplex_from_fr<oin_int, D, oin_real>(fc, g); }
     static typename Cell::Uid to_slim_uid(const Geometry& g, UidArg uid) { return fr_slim_uid_from_comb_uid<oin_int, D>(g, uid); }
+    static std::optional<typename Cell::Uid> try_to_slim_uid(const Geometry& g, UidArg uid, std::vector<oin_int>& scratch)
+    {
+        return try_fr_slim_uid_from_comb_uid<oin_int, D>(g, uid, scratch);
+    }
 
     using StateTuple = std::tuple<decltype(Fil::negate_), std::vector<FatValue>, decltype(Fil::is_subfiltration_),
             decltype(Fil::id_to_sorted_id_), decltype(Fil::sorted_id_to_id_),
@@ -293,6 +477,10 @@ struct SlimFilTraits<oin::Simplex<oin_int, oin::BitPacked<oin_int, Word>>, Real>
     static std::vector<FatValue> fatten_all_(const Fil& fil) { return fatten_all_packed<oin_int, Word, oin_real>(fil); }
     static SlimValue slim(const FatValue& fc, const Geometry& g) { return slim_simplex_from_packed<oin_int, Word, oin_real>(fc, g); }
     static typename Cell::Uid to_slim_uid(const Geometry& g, UidArg uid) { return packed_word_uid_from_comb_uid<oin_int, Word>(g, uid); }
+    static std::optional<typename Cell::Uid> try_to_slim_uid(const Geometry& g, UidArg uid, std::vector<oin_int>& scratch)
+    {
+        return try_packed_word_uid_from_comb_uid<oin_int, Word>(g, uid, scratch);
+    }
 
     using StateTuple = std::tuple<decltype(Fil::negate_), std::vector<FatValue>, decltype(Fil::is_subfiltration_),
             decltype(Fil::id_to_sorted_id_), decltype(Fil::sorted_id_to_id_),
@@ -390,18 +578,40 @@ void register_slim_filtration(nb::module_& m)
         // uid accessors take the universal uid a Python cell carries (combinatorial for the
         // simplicial slim cells, the dense int for cubes); to_slim_uid re-keys it into this
         // filtration's internal uid
-        .def("value_by_uid", [](const Fil& fil, typename T::UidArg uid) {
+        .def("value_by_uid", [](const Fil& fil, nb::handle py_uid) {
+                auto uid = parse_py_uid_or_throw<typename T::UidArg>(py_uid);
                 return fil.value_by_uid(T::to_slim_uid(fil.geometry(), uid));
             }, nb::arg("uid"))
-        .def("sorted_id_by_uid", [](const Fil& fil, typename T::UidArg uid) {
+        .def("sorted_id_by_uid", [](const Fil& fil, nb::handle py_uid) {
+                auto uid = parse_py_uid_or_throw<typename T::UidArg>(py_uid);
                 return fil.get_sorted_id_by_uid(T::to_slim_uid(fil.geometry(), uid));
             }, nb::arg("uid"))
-        .def("cell_by_uid", [](const Fil& fil, typename T::UidArg uid) {
+        .def("cell_by_uid", [](const Fil& fil, nb::handle py_uid) {
+                auto uid = parse_py_uid_or_throw<typename T::UidArg>(py_uid);
                 return T::fatten(fil.get_cell_by_uid(T::to_slim_uid(fil.geometry(), uid)), fil.geometry());
             }, nb::arg("uid"))
+        .def("sorted_ids_by_uids", [](const Fil& fil, nb::handle py_uids) {
+                std::vector<typename T::UidArg> parsed;
+                std::vector<char> valid;
+                parse_py_uid_sequence<typename T::UidArg>(py_uids, parsed, valid);
+                std::vector<oin_int> result(parsed.size(), oin_int(-1));
+                oineus_python::SignalGuard guard;
+                nb::gil_scoped_release release;
+                std::vector<oin_int> scratch;
+                const auto& geom = fil.geometry();
+                for (size_t i = 0; i < parsed.size(); ++i) {
+                    if ((i & 4095) == 0 and oin::interrupted())
+                        throw oin::interrupted_exception{};
+                    if (valid[i]) {
+                        auto slim_uid = T::try_to_slim_uid(geom, parsed[i], scratch);
+                        if (slim_uid)
+                            result[i] = fil.sorted_id_by_uid_or_neg_(*slim_uid);
+                    }
+                }
+                return result;
+            }, nb::arg("uids"), k_sorted_ids_by_uids_doc)
         .def("raw_uids", &Fil::raw_uids, k_raw_uids_doc)
-        .def("sorted_ids_by_raw_uids", &Fil::sorted_ids_by_raw_uids, nb::arg("uids"),
-             nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(), k_sorted_ids_by_raw_uids_doc)
+        .def("sorted_ids_by_raw_uids", &lookup_sorted_ids_by_cell_uids<Fil>, nb::arg("uids"), k_sorted_ids_by_raw_uids_doc)
         .def("boundary_matrix", &Fil::boundary_matrix, nb::arg("n_threads") = 1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
         .def("boundary_matrix_in_dimension", &Fil::boundary_matrix_in_dimension, nb::arg("dim"), nb::arg("n_threads") = 1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
         .def("coboundary_matrix", &Fil::coboundary_matrix, nb::arg("n_threads") = 1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>());
@@ -434,6 +644,11 @@ void register_slim_filtration(nb::module_& m)
              },
              nb::arg("new_values"), nb::arg("n_threads") = 1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
         .def("set_values", &Fil::set_values, nb::arg("new_values"), nb::arg("n_threads") = 1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
+        .def("subfiltration", [](Fil& self, nb::callable py_pred) -> Fil {
+                return self.subfiltration([&self, &py_pred](const typename Fil::Cell& c) {
+                    return eval_py_cell_predicate(py_pred, T::fatten(c, self.geometry()));
+                });
+            }, nb::arg("predicate"), nb::rv_policy::move)
         .def(nb::self == nb::self)
         .def(nb::self != nb::self)
         .def("__repr__", [](const Fil& fil) { std::stringstream ss; ss << fil; return ss.str(); })
@@ -615,12 +830,18 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
             .def_prop_ro("dim_last", &Filtration::dims_last)
             .def("sorting_permutation", &Filtration::get_sorting_permutation)
             .def("inv_sorting_permutation", &Filtration::get_inv_sorting_permutation)
-            .def("value_by_uid", &Filtration::value_by_uid, nb::arg("uid"))
-            .def("sorted_id_by_uid", &Filtration::get_sorted_id_by_uid, nb::arg("uid"))
-            .def("cell_by_uid", &Filtration::get_cell_by_uid, nb::arg("uid"))
+            .def("value_by_uid", [](const Filtration& fil, nb::handle py_uid) {
+                return fil.value_by_uid(parse_py_uid_or_throw<typename Filtration::CellUid>(py_uid));
+            }, nb::arg("uid"))
+            .def("sorted_id_by_uid", [](const Filtration& fil, nb::handle py_uid) {
+                return fil.get_sorted_id_by_uid(parse_py_uid_or_throw<typename Filtration::CellUid>(py_uid));
+            }, nb::arg("uid"))
+            .def("cell_by_uid", [](const Filtration& fil, nb::handle py_uid) {
+                return fil.get_cell_by_uid(parse_py_uid_or_throw<typename Filtration::CellUid>(py_uid));
+            }, nb::arg("uid"))
+            .def("sorted_ids_by_uids", &lookup_sorted_ids_by_cell_uids<Filtration>, nb::arg("uids"), k_sorted_ids_by_uids_doc)
             .def("raw_uids", &Filtration::raw_uids, k_raw_uids_doc)
-            .def("sorted_ids_by_raw_uids", &Filtration::sorted_ids_by_raw_uids, nb::arg("uids"),
-                 nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(), k_sorted_ids_by_raw_uids_doc)
+            .def("sorted_ids_by_raw_uids", &lookup_sorted_ids_by_cell_uids<Filtration>, nb::arg("uids"), k_sorted_ids_by_raw_uids_doc)
             .def("boundary_matrix", &Filtration::boundary_matrix, nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
             .def("boundary_matrix_in_dimension", &Filtration::boundary_matrix_in_dimension, nb::arg("dim"), nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
             .def("coboundary_matrix", &Filtration::coboundary_matrix, nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
@@ -650,19 +871,11 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
                  },
                  nb::arg("new_values"), nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
             .def("set_values", &Filtration::set_values, nb::arg("new_values"), nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
-            .def("subfiltration", [](Filtration& self, const
-                std::function<bool(const Simplex&)>& py_pred) -> Filtration {
-                auto pred = [&py_pred](const Filtration::Cell& c) -> bool { return py_pred(c.cell_);
-                };
-                // auto pred = [](const Filtration::Cell& cell) -> bool { return cell.dim() == 1; };
-                auto result = self.subfiltration(pred);
-                return result;
-             }, nb::arg("predicate"), nb::rv_policy::copy)
-             // .def("subfiltration", [](Filtration& self, const
-                // std::function<bool(const Filtration::Cell&)>& py_pred) {
-                // Filtration result = self.subfiltration(py_pred);
-                // return result;
-             // }, nb::arg("predicate"))
+            .def("subfiltration", [](Filtration& self, nb::callable py_pred) -> Filtration {
+                return self.subfiltration([&py_pred](const typename Filtration::Cell& c) {
+                    return eval_py_cell_predicate(py_pred, c);
+                });
+             }, nb::arg("predicate"), nb::rv_policy::move)
             .def(nb::self == nb::self)
             .def(nb::self != nb::self)
             .def("get_vertices", [](Filtration& self) -> nb::ndarray<size_t, nb::numpy> { return extract_simplices_as_numpy(self, 0); })
@@ -916,7 +1129,10 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
             .def("__len__", &ProdFiltration::size)
             .def("__iter__", [](ProdFiltration& fil) { return nb::make_iterator(nb::type<ProdFiltration>(), "simplex_simplex_iterator", fil.begin(), fil.end()); }, nb::keep_alive<0,
             1>())
-            .def("__getitem__", [](ProdFiltration& fil, size_t i) { return fil.get_cell(i);})
+            .def("__getitem__", [](ProdFiltration& fil, int i) {
+                if (i < 0) i = fil.size() + i;
+                return fil.get_cell(i);
+            })
             .def_prop_ro("negate", &ProdFiltration::negate)
             .def("infinity", &ProdFiltration::infinity, "filtration-order +inf: a value strictly later than every cell")
             .def("neg_infinity", &ProdFiltration::neg_infinity, "filtration-order -inf: a value strictly earlier than every cell")
@@ -939,15 +1155,24 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
             // the get_-prefixed forms above are kept for backward compatibility
             .def("id_by_sorted_id", &ProdFiltration::get_id_by_sorted_id, nb::arg("sorted_id"))
             .def("sorted_id_by_id", &ProdFiltration::get_sorted_id, nb::arg("id"))
+            .def("value_by_uid", [](const ProdFiltration& fil, nb::handle py_uid) {
+                return fil.value_by_uid(parse_py_uid_or_throw<typename ProdFiltration::CellUid>(py_uid));
+            }, nb::arg("uid"))
+            .def("sorted_id_by_uid", [](const ProdFiltration& fil, nb::handle py_uid) {
+                return fil.get_sorted_id_by_uid(parse_py_uid_or_throw<typename ProdFiltration::CellUid>(py_uid));
+            }, nb::arg("uid"))
+            .def("cell_by_uid", [](const ProdFiltration& fil, nb::handle py_uid) {
+                return fil.get_cell_by_uid(parse_py_uid_or_throw<typename ProdFiltration::CellUid>(py_uid));
+            }, nb::arg("uid"))
+            .def("sorted_ids_by_uids", &lookup_sorted_ids_by_cell_uids<ProdFiltration>, nb::arg("uids"), k_sorted_ids_by_uids_doc)
             .def("raw_uids", &ProdFiltration::raw_uids, k_raw_uids_doc)
-            .def("sorted_ids_by_raw_uids", &ProdFiltration::sorted_ids_by_raw_uids, nb::arg("uids"),
-                 nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(), k_sorted_ids_by_raw_uids_doc)
+            .def("sorted_ids_by_raw_uids", &lookup_sorted_ids_by_cell_uids<ProdFiltration>, nb::arg("uids"), k_sorted_ids_by_raw_uids_doc)
             .def("cell", &ProdFiltration::get_cell, nb::arg("i"))
             .def("sorting_permutation", &ProdFiltration::get_sorting_permutation)
             .def("inv_sorting_permutation", &ProdFiltration::get_inv_sorting_permutation)
-            .def("boundary_matrix", &ProdFiltration::boundary_matrix, nb::arg("n_threads"), nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
-            .def("boundary_matrix_in_dimension", &ProdFiltration::boundary_matrix_in_dimension, nb::arg("dim"), nb::arg("n_threads"), nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
-            .def("coboundary_matrix", &ProdFiltration::coboundary_matrix, nb::arg("n_threads"), nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
+            .def("boundary_matrix", &ProdFiltration::boundary_matrix, nb::arg("n_threads") = 1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
+            .def("boundary_matrix_in_dimension", &ProdFiltration::boundary_matrix_in_dimension, nb::arg("dim"), nb::arg("n_threads") = 1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
+            .def("coboundary_matrix", &ProdFiltration::coboundary_matrix, nb::arg("n_threads") = 1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
             .def("star_closure", &ProdFiltration::star_closure, nb::arg("seed_sorted_ids"), nb::arg("n_threads")=1,
                     nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>(),
                     "Coface up-closure (union of stars) of the given cells (sorted_ids).")
@@ -958,6 +1183,11 @@ void register_oineus_filtration(nb::module_& m, bool reg_indep)
                     "Subfiltration with the given cells (sorted_ids) removed; survivors keep order.")
             .def("reset_ids_to_sorted_ids", &ProdFiltration::reset_ids_to_sorted_ids)
             .def("set_values", &ProdFiltration::set_values, nb::arg("new_values"), nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
+            .def("subfiltration", [](ProdFiltration& self, nb::callable py_pred) -> ProdFiltration {
+                return self.subfiltration([&py_pred](const typename ProdFiltration::Cell& c) {
+                    return eval_py_cell_predicate(py_pred, c);
+                });
+             }, nb::arg("predicate"), nb::rv_policy::move)
             .def("__repr__", [](const ProdFiltration& fil) {
               std::stringstream ss;
               ss << fil;

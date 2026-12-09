@@ -13,8 +13,7 @@ def _opt_class_for_filtration(fil):
     cls = _OPT_CLASS_BY_FIL_TYPE.get(type(fil))
     if cls is None:
         raise RuntimeError(
-            f"unknown filtration type {type(fil).__name__}; expected one of "
-            f"{[t.__name__ for t in _OPT_CLASS_BY_FIL_TYPE]}"
+            f"expected an oineus.Filtration or DiffFiltration, got {type(fil).__name__}"
         )
     return cls, fil
 

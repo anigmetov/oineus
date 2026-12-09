@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <iomanip>
 #include <limits>
@@ -60,11 +61,12 @@ IntOut comb(IntIn n, IntIn k)
     return result;
 }
 
-// True iff binomial(n, k) <= bound, evaluated WITHOUT 128-bit overflow. The combinatorial
+// True iff binomial(n, k) <= bound, evaluated WITHOUT overflow of the unsigned w-bit Uid
+// (unsigned __int128 or std::uint64_t), for k <= 14 and bound < 2^(w-4). The combinatorial
 // number system decode (vertices_from_simplex_uid) only needs this comparison, never the
 // possibly-huge exact value, so we build C(n,i) iteratively and bail out the moment a
-// multiply would overflow: when C(n,i-1) * (n-i+1) exceeds the Uid range, C(n,i) >= 2^124
-// (for the small k we use), which already exceeds any 124-bit bound, so C(n,k) > bound.
+// multiply would overflow: when C(n,i-1) * (n-i+1) exceeds the Uid range, C(n,i) >= 2^(w-4)
+// (for the small k we use), which already exceeds the bound, so C(n,k) > bound.
 template<typename Uid>
 bool comb_leq(Uid n, Uid k, Uid bound)
 {
@@ -74,7 +76,7 @@ bool comb_leq(Uid n, Uid k, Uid bound)
     for(Uid i = 1; i <= k; ++i) {
         Uid factor = n - i + 1;
         if (result > std::numeric_limits<Uid>::max() / factor)
-            return false;       // C(n, i) (hence C(n, k)) overflows 124-bit bound
+            return false;       // C(n, i) (hence C(n, k)) overflows the (w-4)-bit bound
         result = result * factor / i;
     }
     return result <= bound;
@@ -122,51 +124,100 @@ unsigned __int128 simplex_uid(const std::vector<IntIn, Alloc>& vertices)
     return uid | (static_cast<Uid>(vertices.size() + 1) << tag_shift);
 }
 
-// Inverse of simplex_uid: recover the ascending vertex ids encoded in a combinatorial
-// uid. The top 4 bits hold (n_vertices + 1); the low 124 bits hold
-// sum_i C(vertices[i], i+1) with vertices ascending (the combinatorial number system).
-// We peel terms from the highest position k = n_vertices down to 1: the largest c with
-// comb(c, k) <= remainder is vertices[k-1]. comb(.,k) is monotone in its first argument,
-// so each c is found by an exponential probe followed by a binary search -- O(d log V)
-// comb evaluations, no precomputed table. This is the Python-facing translation that maps
-// a (fat) simplex's universal combinatorial uid back to its vertex set, so that the slim /
-// bit-packed encodings can re-key it into their own internal uid for uid-based lookups.
-template<typename Int>
-std::vector<Int> vertices_from_simplex_uid(unsigned __int128 uid)
+// Decode loop of try_vertices_from_simplex_uid in the unsigned type W: std::uint64_t when the
+// uid body is < 2^60 (comb_leq's bound condition), keeping the inner loop in hardware 64-bit
+// division; unsigned __int128 otherwise. Fills vertices (already sized to n_vertices >= 1)
+// and returns false if any decoded vertex is >= vertex_bound.
+template<typename Int, typename W>
+bool try_vertices_from_simplex_uid_body(W rem, Int vertex_bound, std::vector<Int>& vertices)
 {
-    using Uid = unsigned __int128;
-    constexpr unsigned dim_shift = 8 * sizeof(Uid) - 4;
-    Int n_vertices = static_cast<Int>(uid >> dim_shift) - 1;
-    if (n_vertices <= 0)
-        throw std::runtime_error("vertices_from_simplex_uid: malformed uid (no vertices)");
+    const Int n_vertices = static_cast<Int>(vertices.size());
+    W hi = static_cast<W>(vertex_bound);
+    if (comb_leq<W>(hi, static_cast<W>(n_vertices), rem))
+        return false;
 
-    Uid rem = uid & ((static_cast<Uid>(1) << dim_shift) - 1);
-    const Uid int_max = static_cast<Uid>(std::numeric_limits<Int>::max());
-    std::vector<Int> vertices(n_vertices);
-
-    for(Int k = n_vertices; k >= 1; --k) {
-        Uid kk = static_cast<Uid>(k);
-        // a vertex id beyond the Int range is not a cell of any (Int-indexed) filtration;
-        // if even comb(int_max, k) still fits under rem the decoded vertex overflows Int,
-        // so report the uid as out of range (the binding layer maps this to "not present",
-        // matching the fat accessor, instead of returning a truncated/garbage vertex)
-        if (comb_leq<Uid>(int_max, kk, rem))
-            throw std::out_of_range("vertices_from_simplex_uid: uid out of range");
-        // largest c in [k-1, int_max] with comb(c, k) <= rem (comb is monotone in c, and
-        // comb_leq(int_max, ...) is false here so the boundary is bracketed); binary search
-        Uid lo = kk - 1, hi = int_max;          // comb(k-1, k) == 0 <= rem is the floor
+    for(Int k = n_vertices; k >= 2; --k) {
+        W kk = static_cast<W>(k);
+        // largest c in [k-1, hi) with comb(c, k) <= rem (comb is monotone in c)
+        W lo = kk - 1;                          // comb(k-1, k) == 0 <= rem is the floor
+        // AM-GM on the k factors of comb(c, k) puts the answer in
+        // [floor(x + (k-1)/2), floor(x) + k - 1] for x = (k! rem)^(1/k): start just below the
+        // floating-point estimate (relative error ~2^-52, off by < 1 for any c < 2^50) and step
+        // up. Every comparison is exact, so an imprecise estimate only falls back to binary search.
+        double k_fact = 1;
+        for(W i = 2; i <= kk; ++i)
+            k_fact *= static_cast<double>(i);
+        double y = static_cast<double>(rem) * k_fact;
+        double x = k == 2 ? std::sqrt(y)
+                 : k == 3 ? std::cbrt(y) : std::pow(y, 1.0 / static_cast<double>(k));
+        double est = x + 0.5 * static_cast<double>(k - 1) - 1.0;
+        if (est > static_cast<double>(lo)) {
+            W c = hi - 1;
+            if (est < static_cast<double>(hi)) {
+                W ce = static_cast<W>(est);
+                if (ce < hi)
+                    c = ce;
+            }
+            if (c > lo) {
+                if (comb_leq<W>(c, kk, rem))
+                    lo = c;
+                else
+                    hi = c;
+            }
+        }
+        for(W step = 0; step <= kk && hi - lo > 1; ++step) {
+            if (comb_leq<W>(lo + 1, kk, rem))
+                ++lo;
+            else
+                hi = lo + 1;
+        }
         while (hi - lo > 1) {
-            Uid mid = lo + (hi - lo) / 2;
-            if (comb_leq<Uid>(mid, kk, rem))
+            W mid = lo + (hi - lo) / 2;
+            if (comb_leq<W>(mid, kk, rem))
                 lo = mid;
             else
                 hi = mid;
         }
         vertices[k - 1] = static_cast<Int>(lo);
-        rem -= comb<Uid, Uid>(lo, kk);          // exact: comb(lo, k) <= rem < 2^124, no overflow
+        rem -= comb<W, W>(lo, kk);              // exact: comb(lo, k) <= rem, no overflow
+        hi = lo;
     }
-
+    vertices[0] = static_cast<Int>(rem);        // comb(c, 1) == c, and rem < hi
     assert(std::is_sorted(vertices.begin(), vertices.end()));
+    return true;
+}
+
+// Non-throwing inverse of simplex_uid: fills `vertices` with the ascending vertex ids encoded
+// in `uid` if the uid is well-formed (1 <= n_vertices <= 14) and all vertices are < vertex_bound;
+// returns false otherwise. Reuses `vertices`'s allocation across bulk calls.
+template<typename Int>
+bool try_vertices_from_simplex_uid(unsigned __int128 uid, std::vector<Int>& vertices,
+        Int vertex_bound = std::numeric_limits<Int>::max())
+{
+    using Uid = unsigned __int128;
+    constexpr unsigned dim_shift = 8 * sizeof(Uid) - 4;
+    const auto tag = static_cast<unsigned>(uid >> dim_shift);
+    if (tag < 2 or vertex_bound <= 0)
+        return false;
+    const Int n_vertices = static_cast<Int>(tag - 1);
+
+    Uid rem = uid & ((static_cast<Uid>(1) << dim_shift) - 1);
+    vertices.resize(static_cast<size_t>(n_vertices));
+    if (rem < (static_cast<Uid>(1) << 60))
+        return try_vertices_from_simplex_uid_body<Int, std::uint64_t>(
+                static_cast<std::uint64_t>(rem), vertex_bound, vertices);
+    return try_vertices_from_simplex_uid_body<Int, Uid>(rem, vertex_bound, vertices);
+}
+
+// Inverse of simplex_uid: recover the ascending vertex ids encoded in a combinatorial
+// uid, throwing std::out_of_range if the uid is malformed or decodes to a vertex >= vertex_bound.
+template<typename Int>
+std::vector<Int> vertices_from_simplex_uid(unsigned __int128 uid,
+        Int vertex_bound = std::numeric_limits<Int>::max())
+{
+    std::vector<Int> vertices;
+    if (not try_vertices_from_simplex_uid<Int>(uid, vertices, vertex_bound))
+        throw std::out_of_range("vertices_from_simplex_uid: uid out of range");
     return vertices;
 }
 
@@ -561,7 +612,7 @@ struct hash<oineus::Simplex<Int, Enc>> {
     {
         std::size_t seed = 0;
         oineus::hash_combine(seed, sigma.get_id());
-        oineus::hash_combine(seed, sigma.get_uid());
+        oineus::hash_combine(seed, typename Enc::UidHasher{}(sigma.get_uid()));
         return seed;
     }
 };

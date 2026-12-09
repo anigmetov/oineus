@@ -530,9 +530,12 @@ void register_oineus_cells(nb::module_& m, bool reg_indep)
                     validate_cube_anchor<DIM>(anchor, spanning_dims, domain); \
                     new (p) CubeValue_##DIM##D(Cube_##DIM##D(anchor, spanning_dims, domain), value); \
                 }, nb::arg("anchor_vertex"), nb::arg("spanning_dims"), nb::arg("domain"), nb::arg("value")) \
+            .def_prop_rw("id", &CubeValue_##DIM##D::get_id, &CubeValue_##DIM##D::set_id, "User ID of a cube") \
+            .def_rw("sorted_id", &CubeValue_##DIM##D::sorted_id_) \
             .def_prop_ro("dim", &CubeValue_##DIM##D::dim) \
             .def_prop_ro("uid", &CubeValue_##DIM##D::get_uid, "Get UID of a cube") \
             .def_rw("value", &CubeValue_##DIM##D::value_) \
+            .def_prop_ro("combinatorial_cell", &CubeValue_##DIM##D::get_cell) \
             .def_prop_ro("vertices", &CubeValue_##DIM##D::template get_vertices<Cube_##DIM##D>, "Get all vertices of a cube") \
             .def("boundary", [](const CubeValue_##DIM##D& c) { return c.boundary(); }, "boundary of a cube") \
             .def("coboundary", &CubeValue_##DIM##D::template coboundary_cubes<Cube_##DIM##D>, "coboundary of a cube") \

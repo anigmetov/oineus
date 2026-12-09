@@ -566,21 +566,49 @@ def _warn_encoding_conversion(message):
     warnings.warn(message, EncodingConversionWarning, stacklevel=level + 1)
 
 
+_FIL_TYPE_LABEL = _merge_over_reals(lambda s: {
+    s._Filtration:                  "fat simplicial filtration",
+    s._ProdFiltration:              "product-cell filtration",
+    s._CubeFiltration_1D:           "1D cubical filtration",
+    s._CubeFiltration_2D:           "2D cubical filtration",
+    s._CubeFiltration_3D:           "3D cubical filtration",
+    s._CubeFiltration_4D:           "4D cubical filtration",
+    s._FreudenthalFiltration_1D:    "1D slim Freudenthal filtration",
+    s._FreudenthalFiltration_2D:    "2D slim Freudenthal filtration",
+    s._FreudenthalFiltration_3D:    "3D slim Freudenthal filtration",
+    s._FreudenthalFiltration_4D:    "4D slim Freudenthal filtration",
+    s._PackedSimplexFiltration_64:  "64-bit packed simplicial filtration",
+    s._PackedSimplexFiltration_128: "128-bit packed simplicial filtration",
+})
+
+
+def _describe_filtration(f, *, with_dtype=False):
+    label = _FIL_TYPE_LABEL.get(type(f))
+    if label is None:
+        return f"{type(f).__module__}.{type(f).__name__}"
+    if with_dtype:
+        dt = "float32" if type(f).__module__.endswith("._f32") else "float64"
+        return f"{dt} {label}"
+    return label
+
+
 def _check_combinable(fil, like, what):
     # True if fil must be converted to like's cell type, False if they already share it;
     # raises TypeError for pairs that cannot be combined at all
     if type(fil) is type(like):
         return False
     if (type(fil), type(like)) not in _CONVERTIBLE:
-        def name(f):
-            return f"{type(f).__module__}.{type(f).__name__}"
+        same_dtype = (type(fil) in _FIL_TYPE_LABEL and type(like) in _FIL_TYPE_LABEL
+                      and type(fil).__module__ == type(like).__module__)
+        desc_like = _describe_filtration(like, with_dtype=not same_dtype)
+        desc_fil = _describe_filtration(fil, with_dtype=not same_dtype)
         raise TypeError(
-            f"{what}: cannot combine a {name(like)} with a {name(fil)}; "
-            f"build both filtrations with the same encoding and dtype")
+            f"{what}: cannot combine a {desc_like} with a {desc_fil}; "
+            f"build both filtrations with compatible encodings and the same dtype")
     _warn_encoding_conversion(
-        f"{what}: copying the {type(fil).__name__} into a {type(like).__name__} to match the "
-        f"other filtration; build both the same way (e.g. derive the subcomplex with "
-        f"induced_subfiltration) to avoid the copy")
+        f"{what}: copying the {_describe_filtration(fil)} into a {_describe_filtration(like)} "
+        f"to match the other filtration; build both the same way (e.g. derive the subcomplex "
+        f"with induced_subfiltration) to avoid the copy")
     return True
 
 
@@ -609,9 +637,7 @@ class TopologyOptimizer:
         opt_cls = _OPT_CLASS_BY_FIL_TYPE.get(type(fil))
         if opt_cls is None:
             raise TypeError(
-                f"TopologyOptimizer: unsupported filtration type "
-                f"{type(fil).__name__}; expected one of "
-                f"{[t.__name__ for t in _OPT_CLASS_BY_FIL_TYPE]}"
+                f"TopologyOptimizer: expected an oineus.Filtration, got {type(fil).__name__}"
             )
         return opt_cls(fil, *args, **kwargs)
 
@@ -2495,9 +2521,8 @@ def compute_kernel_image_cokernel_reduction(K, L, params=None, reduction_params=
     KICR_Class = _KICR_CLASS_BY_FIL_TYPE.get(type(K))
     if KICR_Class is None:
         raise TypeError(
-            f"compute_kernel_image_cokernel_reduction: unsupported filtration type "
-            f"{type(K).__name__}; expected one of "
-            f"{[t.__name__ for t in _KICR_CLASS_BY_FIL_TYPE]}")
+            f"compute_kernel_image_cokernel_reduction: expected an oineus.Filtration, "
+            f"got {type(K).__name__}")
     # an L of another cell type is converted (and relabelled through vertex_map) straight into
     # the reduction's own copy of L
     convert_L = _check_combinable(L, K, "compute_kernel_image_cokernel_reduction")

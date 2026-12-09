@@ -689,22 +689,30 @@ def test_packed_reduction_beyond_the_fat_uid(dualize):
 def test_uncombinable_cell_types():
     rng = np.random.default_rng(14)
     a = rng.random((4, 5))
-    with pytest.raises(TypeError, match="cannot combine"):
+    with pytest.raises(TypeError, match="cannot combine a 2D cubical filtration with a 2D slim Freudenthal filtration"):
         _kicr(oin.cube_filtration(a), oin.freudenthal_filtration(a))
     X = rng.random((10, 2))
-    with pytest.raises(TypeError, match="cannot combine .*_f32"):
+    with pytest.raises(TypeError, match="cannot combine a float64 .* with a float32"):
         oin.min_filtration(oin.vr_filtration(X, max_dim=1), oin.vr_filtration(X.astype(np.float32), max_dim=1))
+    with pytest.raises(TypeError, match="expected an oineus.Filtration, got ndarray"):
+        oin.compute_kernel_image_cokernel_reduction(X, X)
+    with pytest.raises(TypeError, match="expected an oineus.Filtration, got ndarray"):
+        oin.TopologyOptimizer(X)
     # a fat L whose vertex ids do not fit K's packing cannot be one of K's cells
     K = oin.vr_filtration(X, max_dim=1)
     L = oin.list_to_filtration([(0, [1 << 40], 0.0)])
-    with pytest.warns(oin.EncodingConversionWarning):
+    with pytest.warns(oin.EncodingConversionWarning, match="copying the fat simplicial filtration into a 64-bit packed simplicial filtration"):
         with pytest.raises(RuntimeError, match="cannot convert"):
             _kicr(K, L)
     # after a conversion applied the vertex_map, errors say the cells are in K's numbering
+    # and say "Check vertex_map" rather than the contradictory "pass vertex_map otherwise"
     L_two = oin.list_to_filtration([(0, [0], 0.0), (1, [1], 0.0)])
     with pytest.warns(oin.EncodingConversionWarning):
-        with pytest.raises(RuntimeError, match="relabelled through vertex_map first"):
+        with pytest.raises(RuntimeError) as exc_info:
             _kicr(K, L_two, vertex_map=[0, 1000])
+    assert "relabelled through vertex_map first" in str(exc_info.value)
+    assert "Check vertex_map" in str(exc_info.value)
+    assert "pass vertex_map otherwise" not in str(exc_info.value)
     # a fat uid records at most 14 vertices: a larger packed simplex has no fat form
     big = oin.vr_filtration(rng.random((17, 2)) * 1e-3, max_dim=16, max_diameter=1.0)
     assert type(big).__name__ == "_PackedSimplexFiltration_128"
@@ -831,8 +839,7 @@ def test_reset_ids_to_sorted_ids_on_subfiltrations():
         assert list(fil.inv_sorting_permutation()) == list(range(fil.size()))
         assert [fil.id_by_sorted_id(i) for i in range(fil.size())] == list(range(fil.size()))
         assert [fil.sorted_id_by_id(i) for i in range(fil.size())] == list(range(fil.size()))
-        if hasattr(fil[0], "id"):
-            assert [c.id for c in fil.cells()] == list(range(fil.size()))
+        assert [c.id for c in fil.cells()] == list(range(fil.size()))
 
 
 def test_packed_setstate_rejects_invalid_or_narrow_bit_widths():
