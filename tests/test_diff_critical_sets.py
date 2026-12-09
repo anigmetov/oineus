@@ -135,8 +135,8 @@ def test_fix_crit_avg_runs_end_to_end():
 def test_python_combine_matches_cpp_combine_avg():
     pts = _seeded_circle()
     fil = oin_diff.vr_filtration(pts, max_dim=2)
-    top_opt = oineus._oineus.TopologyOptimizer(fil.under_fil,
-                                               with_crit_sets=True)
+    top_opt = oineus.TopologyOptimizer(fil.under_fil,
+                                       with_crit_sets=True)
     top_opt.reduce_all()
     dgms = top_opt.compute_diagram(include_inf_points=False)
 
@@ -247,8 +247,8 @@ def test_phase2_matches_phase1_numerically():
     # Phase-1-style reference: drive singletons + combine_loss directly.
     fil_b = oin_diff.vr_filtration(pts_b, max_dim=2)
     fil_values_b = fil_b.values.detach()
-    top_b = oineus._oineus.TopologyOptimizer(fil_b.under_fil,
-                                              with_crit_sets=True)
+    top_b = oineus.TopologyOptimizer(fil_b.under_fil,
+                                     with_crit_sets=True)
     top_b.reduce_all()
     nondiff_b = top_b.compute_diagram(include_inf_points=False)
 

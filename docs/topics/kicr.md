@@ -153,14 +153,15 @@ same way, for example with `induced_subfiltration`, to avoid the copy.
 Other combinations (cubical vs simplicial, bit-packed vs Freudenthal,
 float32 vs float64) raise a `TypeError`.
 
-The algorithm assumes that $L$'s values are $K$'s values restricted to
-$L$; that is up to you. Two `KICRParams` fields check the inputs, both off
-by default:
+The algorithm requires $L$'s values to be $K$'s values restricted to $L$. Two
+`KICRParams` fields validate the inputs:
 
-- `check_shared_values` -- raise an error if $K$ and $L$ assign different
-  values to a shared cell.
-- `check_vertex_map` -- check up front that `vertex_map` is injective and
-  sends every vertex to a vertex of $K$.
+- `check_shared_values` (default `True`) -- raise an error if $K$ and $L$
+  assign different values to a shared cell beyond floating-point tolerance. The
+  reduction also syncs its private copy of $L$ to $K$'s exact values so
+  last-ULP noise cannot desynchronize domain diagrams or tie-breaking.
+- `check_vertex_map` (default `False`) -- check up front that `vertex_map` is
+  injective and sends every vertex to a vertex of $K$.
 
 It also needs $L$'s order to be $K$'s order restricted to $L$, ties
 included. If $L$ orders tied cells differently (for example under a

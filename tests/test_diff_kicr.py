@@ -585,6 +585,35 @@ def test_repr_is_informative(backend):
     assert "KICRFamilyDiagrams" in repr(dgms.kernel)
 
 
+@pytest.mark.skipif(not HAS_TORCH, reason="requires torch")
+def test_default_diff_filtrations_pair_with_nondiff_without_conversion_warning():
+    import warnings
+    rng = np.random.default_rng(19)
+    A_np = rng.random((6, 2))
+    X_np = np.vstack([A_np, rng.random((8, 2))])
+    X_t = torch.tensor(X_np, dtype=torch.float64, requires_grad=True)
+    grid_np = rng.random((4, 5))
+    grid_t = torch.tensor(grid_np, dtype=torch.float64, requires_grad=True)
+    mask = np.zeros(grid_np.size, dtype=bool)
+    mask[:8] = True
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", oin.EncodingConversionWarning)
+        K_vr = od.vr_filtration(X_t, max_dim=2, max_diameter=1.0)
+        L_vr = oin.vr_filtration(A_np, max_dim=2, max_diameter=1.0)
+        assert type(K_vr.under_fil) is type(L_vr)
+        dgms_vr = od.kicr_diagrams(K_vr, L_vr)
+        (dgms_vr.kernel[0].sum() + dgms_vr.image[0].sum()).backward()
+        assert X_t.grad is not None
+
+        K_fr = od.freudenthal_filtration(grid_t, max_dim=2)
+        L_fr = oin.freudenthal_filtration(grid_np, max_dim=2).induced_subfiltration(mask)
+        assert type(K_fr.under_fil) is type(L_fr)
+        dgms_fr = od.kicr_diagrams(K_fr, L_fr)
+        (dgms_fr.kernel[0].sum() + dgms_fr.cokernel[0].sum()).backward()
+        assert grid_t.grad is not None
+
+
 if __name__ == "__main__":
     import sys
     sys.exit(pytest.main([__file__, "-v"]))

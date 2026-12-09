@@ -44,7 +44,7 @@ def test_fused_optimizer_diagram_and_validity():
     D = under.boundary_matrix()
 
     def run(nt):
-        opt = oin._oineus.TopologyOptimizer(under, with_crit_sets=True, n_threads=nt)
+        opt = oin.TopologyOptimizer(under, with_crit_sets=True, n_threads=nt)
         opt.ensure_hom_reduced()
         opt.ensure_coh_reduced()
         dg = opt.compute_diagram(include_inf_points=False)

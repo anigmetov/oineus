@@ -106,20 +106,27 @@ cubes, of the grid of cube corners).
 
 ## Cell identity: `uid` and raw uids
 
-Every cell has a `uid` (within the limits below), an integer (a pair of integers for product cells)
-that identifies the cell by its vertex set. It does not depend on how a filtration stores its cells, so the same
-simplex has the same `uid` in every filtration on the same vertex
-numbering: fat or bit-packed, built on any number of points. Use it to
-find a cell of one filtration in another:
+Every cell has a `uid` (within the limits below), an integer (a pair of
+integers for product cells) that identifies the cell by its vertex set. It does
+not depend on how a filtration stores its cells, so the same simplex has the
+same `uid` in every filtration on the same vertex numbering: fat or bit-packed,
+built on any number of points. Use it to find cells of one filtration in
+another:
 
 ```{code-block} python
 sorted_id_in_K = K.sorted_id_by_uid(L.cell(i).uid)
+val_in_K       = K.value_by_uid(L.cell(i).uid)
+cell_in_K      = K.cell_by_uid(L.cell(i).uid)
+
+# Bulk lookup (-1 where a uid is absent from K):
+uids_in_L         = [c.uid for c in L.cells()]
+sorted_ids_in_K   = K.sorted_ids_by_uids(uids_in_L)
 ```
 
-This works for simplicial and cubical filtrations. Product filtrations
-(mapping cylinders, products of filtrations) have no `sorted_id_by_uid`;
-their raw uids, below, are the `uid` pairs, so look them up with
-`sorted_ids_by_raw_uids`.
+This works identically across simplicial, cubical, and product filtrations
+(taking `(uid_1, uid_2)` pairs for product cells). The single-cell accessors
+raise `IndexError` when a `uid` is absent from the filtration; the bulk
+`sorted_ids_by_uids` returns `-1` for absent cells.
 
 A `uid` changes when the vertices are renumbered. For cubical and
 Freudenthal filtrations the vertex numbering is the grid position, so a

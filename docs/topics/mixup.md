@@ -75,8 +75,9 @@ $(A, B)$ (subsampling lemma), $B$ may be subsampled for speed at the price of
 a weaker signal only.
 
 For non-VR filtrations, `oin.mixup_barcodes_of_filtrations(K, L, ...)`
-accepts any pair of filtrations with $L$ a subcomplex of $K$ (same values on
-shared cells, matching cell encodings).
+accepts any pair of filtrations with $L$ a subcomplex of $K$ carrying the same
+values on shared cells (pass `vertex_map=...` if $L$ numbers its vertices
+differently; different simplicial cell encodings convert automatically).
 
 ## Differentiable variant
 

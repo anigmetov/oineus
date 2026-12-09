@@ -33,15 +33,15 @@ def even_ties_max(stacked):
     return epy.max(stacked, axis=0)
 
 
-def weak_alpha_filtration(points, *, packed: bool = False, print_time: bool = False):
+def weak_alpha_filtration(points, *, packed: bool = True, print_time: bool = False):
     """Build a differentiable weak-alpha filtration from a point cloud.
 
     Args:
         points: ``(n, d)`` torch tensor or jax array with ``d in {2, 3}``.
             Differentiable; the returned values are in the same framework.
-        packed: Use the compact bit-packed cell encoding for the Delaunay
-            combinatorics when the vertex ids fit a 64/128-bit word. The values
-            (and gradients) are recomputed here regardless of encoding.
+        packed: Use the compact bit-packed cell encoding (default True) for the
+            Delaunay combinatorics when the vertex ids fit a 64/128-bit word.
+            The values (and gradients) are recomputed here regardless of encoding.
         print_time: If True, print per-stage timings.
 
     Returns:

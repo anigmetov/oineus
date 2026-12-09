@@ -257,7 +257,7 @@ def cech_delaunay_filtration(
     bbox_min=None,
     bbox_max=None,
     exact: bool = False,
-    packed: bool = False,
+    packed: bool = True,
     print_time: bool = False,
 ):
     """Build a differentiable Cech-Delaunay filtration from a point cloud.
@@ -278,9 +278,9 @@ def cech_delaunay_filtration(
             Both are required when ``periodic=True``. Points must already be
             wrapped into the half-open domain ``[bbox_min, bbox_max)``.
         exact: Use diode's exact CGAL kernel for the detached combinatorics.
-        packed: Use the compact bit-packed cell encoding for the Delaunay
-            combinatorics when the vertex ids fit a 64/128-bit word. The values
-            (and gradients) are recomputed here regardless of encoding.
+        packed: Use the compact bit-packed cell encoding (default True) for the
+            Delaunay combinatorics when the vertex ids fit a 64/128-bit word.
+            The values (and gradients) are recomputed here regardless of encoding.
         print_time: If True, print per-stage timings.
 
     Returns:

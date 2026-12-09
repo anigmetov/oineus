@@ -7,23 +7,18 @@ from .diff_filtration import DiffFiltration
 from ._tensor_utils import tensor_to_real_numpy, gather_values
 
 
-def freudenthal_filtration(data, negate=False, wrap=False, max_dim=3, *, slim=False, n_threads=1):
+def freudenthal_filtration(data, negate=False, wrap=False, max_dim=3, *, slim=True, n_threads=1):
     tensor = epy.astensor(data)
     np_data = tensor_to_real_numpy(tensor)
     # a float32 tensor builds a genuine float32 filtration (its diagram and the C++
     # optimizer are float32); the autograd values gathered below keep the tensor dtype
     sub = real_module_for(np_data)
     max_dim = min(max_dim, np_data.ndim)
-    # slim=True builds the compact (anchor,type) FreudenthalFiltration_ND for D=1,2,3,4 on non-wrap
-    # grids: it reduces, produces diagrams and optimizes (sorted_id + value based) identically to
-    # the fat path but with a far smaller boundary-build footprint, and oineus.diff.TopologyOptimizer
-    # dispatches on its per-dim type. It is opt-in for the differentiable factory (the non-diff
-    # oineus.freudenthal_filtration defaults to slim) because some low-level diff entry points
-    # (compute_partial_u_rows, the raw per-cell optimizer ctor) are still fat-only; the high-level
-    # diff pipeline (persistence_diagram, TopologyOptimizer, mapping_cylinder) handles slim. wrap
-    # grids and D>=5 always use the fat universal Filtration (FrGeometry rejects wrap; the slim
-    # builder is bound only for D=1,2,3,4). The critical-vertex array cv is a flat index array into
-    # the data, identical between the slim and fat paths, so the gathered values are unchanged.
+    # slim=True (the default, matching oineus.freudenthal_filtration) builds the compact
+    # (anchor,type) FreudenthalFiltration_ND for D=1,2,3,4 on non-wrap grids; wrap grids and
+    # D>=5 fall back to the fat universal Filtration. The critical-vertex array cv is a flat
+    # index array into the data, identical between the slim and fat paths, so the gathered
+    # values are unchanged. Pass slim=False to force the fat encoding.
     if slim and (not wrap) and (1 <= np_data.ndim <= 4):
         grid_cls = {1: sub.Grid_1D, 2: sub.Grid_2D, 3: sub.Grid_3D, 4: sub.Grid_4D}[np_data.ndim]
         grid = grid_cls(np_data, wrap=wrap, values_on="vertices")
