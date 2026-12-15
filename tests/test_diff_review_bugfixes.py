@@ -347,6 +347,15 @@ def test_max_distance_is_enclosing_radius_not_diameter():
     assert r == pytest.approx(1.00001, rel=1e-9)
 
 
+def test_enclosing_radius_alias():
+    assert oin.enclosing_radius is oin.max_distance
+    assert "enclosing_radius" in oin.__all__
+    x = np.array([0.0, 1.0, 3.0])
+    distances = np.abs(x[:, None] - x)
+    assert oin.enclosing_radius(x[:, None]) == pytest.approx(2.00002)
+    assert oin.enclosing_radius(distances, from_pwdists=True) == pytest.approx(2.00002)
+
+
 def test_max_distance_no_warnings_on_large_data():
     # the direct-difference path must not emit the spurious "matmul" RuntimeWarnings
     # the Gram identity produced on ordinary large clouds

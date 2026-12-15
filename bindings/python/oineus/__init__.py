@@ -1369,12 +1369,13 @@ def to_scipy_matrix(sparse_cols, shape=None):
 def max_distance(data: np.ndarray, from_pwdists: bool=False):
     """Enclosing radius of a point cloud, for use as a Vietoris-Rips cutoff.
 
-    Returns min_i max_j ||x_i - x_j|| (scaled by 1.00001 so it sits strictly
-    above the true value after rounding) -- the smallest radius from which some
-    single point sees every other. This is the standard Vietoris-Rips threshold:
-    beyond it the complex is a cone and carries no more topology, as in Ripser.
-    It is NOT the diameter max_i max_j ||x_i - x_j||; for three collinear points
-    at 0, 1, 2 it returns 1, not 2. Pass it to vr_filtration as max_diameter.
+    Both ``max_distance`` and ``enclosing_radius`` return
+    ``1.00001 * min_i max_j distance(i, j)``. The center must be an input point.
+    For points at 0, 1 and 3, the padded radius is 2.00002. The diameter is 3
+    and the unrestricted minimum enclosing ball has radius 1.5.
+
+    Pass this cutoff to ``vr_filtration`` as ``max_diameter``. At this scale
+    the Vietoris-Rips complex is a cone.
 
     Args:
         data: an (n, d) array of n points, or -- when from_pwdists is True -- an
@@ -1418,6 +1419,9 @@ def max_distance(data: np.ndarray, from_pwdists: bool=False):
     if not np.isfinite(result):
         raise ValueError("max_distance: coordinate spread overflows float64; rescale the data")
     return result
+
+
+enclosing_radius = max_distance
 
 
 def freudenthal_filtration(data: np.ndarray,
@@ -2701,6 +2705,7 @@ _PUBLIC_API_NAMES = [
     "frechet_mean",
     "to_scipy_matrix",
     "max_distance",
+    "enclosing_radius",
     "freudenthal_filtration",
     "vr_filtration",
     "is_reduced",
