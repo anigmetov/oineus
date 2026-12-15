@@ -95,6 +95,8 @@ void register_oineus_diagram(nb::module_& m, bool reg_indep)
                     return nb::float_(std::numeric_limits<double>::infinity());
                 return nb::int_(p.death > p.birth ? p.death - p.birth : p.birth - p.death);
             })
+            .def("is_diagonal", &IndexDgmPoint::is_diagonal)
+            .def("is_inf", &IndexDgmPoint::is_inf)
             .def("__getitem__", [](const IndexDgmPoint& p, int i) { return p[i]; })
             .def("__hash__", [](const IndexDgmPoint& p) { return std::hash<IndexDgmPoint>()(p); })
             .def(nb::self == nb::self)

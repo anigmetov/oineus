@@ -250,6 +250,10 @@ def test_index_diagram_point_defects():
     finite = [p for p in ips if p.death != 2 ** 64 - 1]
     assert len(essential) == 1 and finite
     q = finite[0]
+    assert essential[0].is_inf() and not essential[0].is_diagonal()
+    assert not q.is_inf() and not q.is_diagonal()
+    diagonal = oin.IndexDiagramPoint(0, 0)
+    assert diagonal.is_diagonal() and not diagonal.is_inf()
     assert oin.IndexDiagramPoint(birth=q.birth, death=q.death) == q
     assert q.persistence == abs(q.death - q.birth)
     assert essential[0].persistence == np.inf
