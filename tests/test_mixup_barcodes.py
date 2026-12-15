@@ -389,6 +389,8 @@ def test_b_empty_means_zero_mixup():
 
 def test_empty_A():
     mb = oin.mixup_barcodes(np.empty((0, 2)), np.random.default_rng(0).random((4, 2)), max_dim=1)
+    assert len(mb) == len(list(mb)) == 2
+    assert mb
     for dim in (0, 1):
         assert mb.in_dimension(dim).shape == (0, 3)
         assert mb.essential_in_dimension(dim).shape == (0, 3)
@@ -408,6 +410,7 @@ def test_empty_higher_dimension():
     # to dimension 3 are enumerated but the degree-2 mixup barcode is empty
     rng = np.random.default_rng(8)
     mb = oin.mixup_barcodes(rng.random((4, 2)), rng.random((2, 2)), max_dim=2)
+    assert len(mb) == len(list(mb)) == 3
     assert mb.in_dimension(2).shape == (0, 3)
     assert mb.total_mixup(2) == 0.0
     assert mb.mean_mixup_percentage(2) == 0.0

@@ -146,6 +146,8 @@ def test_empty_B():
 def test_empty_A_and_empty_degree():
     B = torch.rand((3, 2), dtype=torch.float64)
     dmb = od.mixup_barcodes(torch.empty((0, 2), dtype=torch.float64), B, max_dim=1, eps=EPS)
+    assert len(dmb) == len(list(dmb)) == 2
+    assert dmb
     for dim in (0, 1):
         assert dmb[dim].shape == (0, 3)
         z = dmb.total_mixup(dim)
@@ -156,6 +158,7 @@ def test_empty_A_and_empty_degree():
     A_np, B_np = make_clouds(seed=3, n_A=5, n_B=2)
     dmb2 = od.mixup_barcodes(torch.tensor(A_np, dtype=torch.float64),
                              torch.tensor(B_np, dtype=torch.float64), max_dim=2, eps=EPS)
+    assert len(dmb2) == len(list(dmb2)) == 3
     assert dmb2[2].shape == (0, 3)
     assert float(dmb2.total_mixup(2)) == 0.0
     assert float(dmb2.mean_mixup_percentage(2)) == 0.0

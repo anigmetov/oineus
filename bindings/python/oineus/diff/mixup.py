@@ -83,6 +83,9 @@ class DiffMixupBarcodes:
     def __iter__(self):
         return iter(self.keys())
 
+    def __len__(self):
+        return len(self._diagrams)
+
     def keys(self):
         return sorted(self._diagrams)
 
