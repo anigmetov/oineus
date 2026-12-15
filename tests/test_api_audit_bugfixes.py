@@ -180,6 +180,9 @@ def test_elz_checkers_on_kept_working_decomposition(check):
     assert got == expected
     if check == "is_elz":
         assert expected is False      # a vacuous True was the bug
+    elif check == "is_column_elz":
+        assert any(value is True for value in got)
+        assert any(value is False for value in got)
 
 
 def _kept_working_ref():

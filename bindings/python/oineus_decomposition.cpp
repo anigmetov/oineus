@@ -583,7 +583,7 @@ void register_oineus_decomposition(nb::module_& m, bool reg_indep)
                         throw std::runtime_error("VRUDecomposition: cannot check ELZ without V matrix");
                     if (column_idx >= self.size())
                         throw nb::index_error("is_column_elz: column_idx out of range");
-                    return self.is_column_elz(column_idx);
+                    return self.is_column_elz(column_idx) != 0;
                 }, nb::arg("column_idx"))
             .def("restore_elz", &Decomposition::restore_elz, nb::arg("dim")=oin::k_invalid_index, nb::arg("v_only")=false, nb::arg("verbose")=false, nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release, oineus_python::SignalGuard>())
             .def("restore_elz_columns", &Decomposition::restore_elz_columns,
